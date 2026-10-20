@@ -76,7 +76,13 @@ export default {
       );
     }
 
-    // Mở kênh truyền luồng Server-Sent Events (Hỗ trợ linh hoạt: /sse, /sse/:token, /mcp hoặc /)
+    // A. Tiếp nhận TẤT CẢ các lệnh gọi JSON-RPC (POST đến /sse, /mcp, /messages hoặc /)
+    // Hỗ trợ chuẩn Streamable HTTP của Gemini Desktop và MCP 2025/2026
+    if (request.method === "POST") {
+      return handleJsonRpcMessage(request, env);
+    }
+
+    // B. Mở kênh truyền luồng Server-Sent Events (GET /sse, /sse/:token, /mcp hoặc /)
     const isSsePath =
       url.pathname === "/sse" ||
       url.pathname.startsWith("/sse/") ||
@@ -85,11 +91,6 @@ export default {
 
     if (isSsePath && request.method === "GET") {
       return createSseResponse(request, env, ctx, 20);
-    }
-
-    // Tiếp nhận lệnh gọi công cụ JSON-RPC 2.0 từ Gemini Desktop (POST /messages)
-    if (url.pathname === "/messages" && request.method === "POST") {
-      return handleJsonRpcMessage(request, env);
     }
 
     return Response.json(

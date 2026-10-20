@@ -114,7 +114,12 @@ export async function handleJsonRpcMessage(request: Request, env: Env): Promise<
   }
 
   return Response.json(responsePayload, {
-    status: 202,
-    headers: { "Access-Control-Allow-Origin": "*" },
+    status: 200,
+    headers: {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS, HEAD",
+      "Access-Control-Allow-Headers": "*",
+      "Content-Type": "application/json",
+    },
   });
 }
