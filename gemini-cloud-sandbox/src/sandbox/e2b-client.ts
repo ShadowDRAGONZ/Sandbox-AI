@@ -11,7 +11,15 @@ export class E2BSandboxManager {
     }
 
     if (this.activeSandbox) {
-      return this.activeSandbox;
+      try {
+        const alive = await this.activeSandbox.isRunning();
+        if (alive) {
+          return this.activeSandbox;
+        }
+      } catch {
+        // Cached sandbox expired or closed; recreate below
+      }
+      this.activeSandbox = null;
     }
 
     this.activeSandbox = await Sandbox.create({
