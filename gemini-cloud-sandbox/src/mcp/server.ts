@@ -50,12 +50,14 @@ const DispatchMouseActionSchema = z.object({
   selector: z.string().optional().describe("CSS selector of target element"),
   coordinates: z.object({ x: z.number(), y: z.number() }).optional().describe("Direct click coordinates"),
   scroll_delta: z.object({ x: z.number(), y: z.number() }).optional().describe("Scroll wheel delta"),
+  url: z.string().url().optional().describe("Optional URL to open before performing the mouse action"),
 });
 
 const DispatchKeyboardActionSchema = z.object({
   selector: z.string().optional().describe("CSS selector of input/textarea to focus"),
   text_to_type: z.string().optional().describe("Text string to type into the focused field"),
   press_key: z.string().optional().describe("Special key to press, e.g., 'Enter', 'Escape', 'Tab'"),
+  url: z.string().url().optional().describe("Optional URL to open before performing the keyboard action"),
 });
 
 const InspectNetworkTrafficSchema = z.object({
@@ -64,6 +66,7 @@ const InspectNetworkTrafficSchema = z.object({
 
 const InspectDomElementSchema = z.object({
   selector: z.string().min(1).describe("CSS selector of the DOM element to inspect"),
+  url: z.string().url().optional().describe("Optional URL to open before inspecting the element"),
 });
 
 export function listMcpTools() {
@@ -182,6 +185,7 @@ export function listMcpTools() {
             type: "object",
             properties: { x: { type: "number" }, y: { type: "number" } },
           },
+          url: { type: "string", description: "Optional URL to open before the action" },
         },
         required: ["action"],
       },
@@ -196,6 +200,7 @@ export function listMcpTools() {
           selector: { type: "string", description: "CSS selector of input to focus" },
           text_to_type: { type: "string", description: "Text string to type" },
           press_key: { type: "string", description: "Special key name, e.g., Enter" },
+          url: { type: "string", description: "Optional URL to open before the action" },
         },
       },
     },
@@ -219,6 +224,7 @@ export function listMcpTools() {
         type: "object",
         properties: {
           selector: { type: "string", description: "CSS selector of target element" },
+          url: { type: "string", description: "Optional URL to open before inspecting" },
         },
         required: ["selector"],
       },
@@ -385,7 +391,7 @@ export async function executeMcpTool(
 
       case "inspect_dom_element": {
         const params = InspectDomElementSchema.parse(rawArgs);
-        const domInfo = await inspectPageDomElement(sandbox, params.selector);
+        const domInfo = await inspectPageDomElement(sandbox, params.selector, params.url);
         return {
           content: [{ type: "text", text: JSON.stringify(domInfo, null, 2) }],
         };
