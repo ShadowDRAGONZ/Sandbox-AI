@@ -115,11 +115,43 @@ function resolveRepoDir(repoName?: string, targetDir?: string): string {
   return `${DEFAULT_REPOS_ROOT}/${repoName}`;
 }
 
-function resolveExistingRepoDir(env: Env, repoDir?: string, repo?: string): string {
+async function resolveTargetRepo(
+  env: Env,
+  repo?: string
+): Promise<ParsedRepo> {
+  const direct = (repo || env.GITHUB_REPO || "").trim();
+  if (direct) {
+    return normalizeRepo(direct);
+  }
+
+  // Auto-detect when Fine-grained GITHUB_TOKEN is scoped to a single repository
+  const repos = await githubApiRequest<Array<{ full_name: string }>>(
+    env,
+    "GET",
+    "/user/repos?per_page=2&sort=updated"
+  );
+  if (repos.length === 1 && repos[0]?.full_name) {
+    return normalizeRepo(repos[0].full_name);
+  }
+  if (repos.length > 1) {
+    throw new Error(
+      "GITHUB_TOKEN has access to multiple repositories. Pass 'repo' (e.g., 'owner/repo') or set GITHUB_REPO in Cloudflare Worker Variables."
+    );
+  }
+  throw new Error(
+    "No accessible repository found for GITHUB_TOKEN. Pass 'repo' or check token repository permissions."
+  );
+}
+
+async function resolveExistingRepoDir(
+  env: Env,
+  repoDir?: string,
+  repo?: string
+): Promise<string> {
   if (repoDir && repoDir.trim()) {
     return resolveRepoDir(undefined, repoDir);
   }
-  const parsed = normalizeRepo(repo, env.GITHUB_REPO);
+  const parsed = await resolveTargetRepo(env, repo);
   return resolveRepoDir(parsed.name);
 }
 
@@ -199,7 +231,7 @@ export async function githubCloneRepo(
   }
 ): Promise<Record<string, unknown>> {
   const token = requireGitHubToken(env);
-  const parsed = normalizeRepo(options.repo, env.GITHUB_REPO);
+  const parsed = await resolveTargetRepo(env, options.repo);
   const destDir = resolveRepoDir(parsed.name, options.target_dir);
   const branch = options.branch ? validateBranchName(options.branch) : undefined;
 
@@ -298,7 +330,7 @@ export async function githubRepoStatus(
   }
 ): Promise<Record<string, unknown>> {
   const token = env.GITHUB_TOKEN?.trim() || "";
-  const dir = resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
 
   const statusRes = await runSanitizedCommand(
     sandbox,
@@ -352,7 +384,7 @@ export async function githubBranchManage(
   }
 ): Promise<Record<string, unknown>> {
   const token = env.GITHUB_TOKEN?.trim() || "";
-  const dir = resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
 
   if (options.action === "list") {
     const res = await runSanitizedCommand(
@@ -408,7 +440,7 @@ export async function githubPullLatest(
   }
 ): Promise<Record<string, unknown>> {
   const token = requireGitHubToken(env);
-  const dir = resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
   const branchArg = options.branch ? ` origin ${shellQuote(validateBranchName(options.branch))}` : "";
 
   const cmd = `cd ${shellQuote(dir)} && ${buildAuthenticatedGitCmd(token, `pull --no-rebase${branchArg}`)}`;
@@ -436,7 +468,7 @@ export async function githubCommitAndPush(
   }
 ): Promise<Record<string, unknown>> {
   const token = requireGitHubToken(env);
-  const dir = resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
   const commitMessage = options.message.trim();
   if (!commitMessage) {
     throw new Error("Commit message cannot be empty.");
@@ -528,7 +560,7 @@ export async function githubGitLog(
   }
 ): Promise<Record<string, unknown>> {
   const token = env.GITHUB_TOKEN?.trim() || "";
-  const dir = resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
   const limit = Math.min(Math.max(Math.floor(options.limit || 10), 1), 50);
   const branchArg = options.branch ? ` ${shellQuote(validateBranchName(options.branch))}` : "";
 
@@ -565,7 +597,7 @@ export async function githubRevertCommit(
   }
 ): Promise<Record<string, unknown>> {
   const token = requireGitHubToken(env);
-  const dir = resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
   const sha = validateCommitSha(options.commit_sha);
 
   const authorName = env.GITHUB_AUTHOR_NAME?.trim() || "Gemini Cloud Sandbox";
@@ -626,7 +658,7 @@ export async function githubCreatePullRequest(
     draft?: boolean;
   }
 ): Promise<Record<string, unknown>> {
-  const parsed = normalizeRepo(options.repo, env.GITHUB_REPO);
+  const parsed = await resolveTargetRepo(env, options.repo);
   const head = validateBranchName(options.head);
   const base = validateBranchName(options.base || "main");
 
@@ -663,7 +695,7 @@ export async function githubListPullRequests(
     limit?: number;
   }
 ): Promise<Record<string, unknown>> {
-  const parsed = normalizeRepo(options.repo, env.GITHUB_REPO);
+  const parsed = await resolveTargetRepo(env, options.repo);
   const state = options.state || "open";
   const perPage = Math.min(Math.max(Math.floor(options.limit || 10), 1), 30);
 
