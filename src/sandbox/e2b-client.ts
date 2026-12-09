@@ -29,19 +29,15 @@ export class E2BSandboxManager {
 
     // 2. Cross-isolate path: find an existing running sandbox with our metadata tag
     try {
-      const paginator = Sandbox.list({
+      const listed = await Sandbox.list({
         apiKey,
         query: {
-          state: ["running"],
           metadata: SANDBOX_METADATA,
         },
       });
-      const running = await paginator.nextItems();
+      const running = listed.filter((item) => item.state === "running");
       if (running.length > 0) {
-        const existing = await Sandbox.connect(running[0].sandboxId, {
-          apiKey,
-          timeoutMs: SANDBOX_TIMEOUT_MS,
-        });
+        const existing = await Sandbox.connect(running[0].sandboxId, { apiKey });
         await existing.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
         this.activeSandbox = existing;
         return existing;
@@ -78,16 +74,14 @@ export class E2BSandboxManager {
 
     // Kill any tagged running sandboxes across all Worker isolates
     try {
-      const paginator = Sandbox.list({
+      const listed = await Sandbox.list({
         apiKey,
         query: {
-          state: ["running"],
           metadata: SANDBOX_METADATA,
         },
       });
-      const running = await paginator.nextItems();
       await Promise.all(
-        running.map((item) => Sandbox.kill(item.sandboxId, { apiKey }).catch(() => {}))
+        listed.map((item) => Sandbox.kill(item.sandboxId, { apiKey }).catch(() => {}))
       );
     } catch {
       // Ignore list/kill errors during reset

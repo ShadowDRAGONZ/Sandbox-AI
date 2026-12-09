@@ -6,6 +6,7 @@ compatibility_flags = ["nodejs_compat"]
 # Biến môi trường định danh thông thường (Plaintext Variable)
 [vars]
 ENVIRONMENT = "production"
+GITHUB_REPO = "ShadowDRAGONZ/Download-file-tam"
 
 # ============================================================================
 # BẢO MẬT TUYỆT ĐỐI (ZERO-CODE SECRETS POLICY):
@@ -15,6 +16,5 @@ ENVIRONMENT = "production"
 #   1. E2B_API_KEY  (Type: Secret / Encrypted)
 #   2. AUTH_TOKEN   (Type: Secret / Encrypted)
 #   3. GITHUB_TOKEN (Type: Secret / Encrypted — Fine-grained PAT khóa vào 1 repo)
-#   4. GITHUB_REPO  (Type: Text / Plaintext — Không bắt buộc, dạng "owner/repo")
 # Cloudflare sẽ tự động mã hóa và bơm vào biến `env` lúc Runtime.
 # ============================================================================

@@ -2,6 +2,7 @@ import { Sandbox } from "@e2b/code-interpreter";
 import { Env } from "../mcp/types";
 
 const DEFAULT_REPOS_ROOT = "/home/user/repos";
+const DEFAULT_GITHUB_REPO = "ShadowDRAGONZ/Download-file-tam";
 const MAX_DIFF_CHARS = 20_000;
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA_PATTERN = /^[0-9a-fA-F]{7,40}$/;
@@ -119,7 +120,7 @@ async function resolveTargetRepo(
   env: Env,
   repo?: string
 ): Promise<ParsedRepo> {
-  const direct = (repo || env.GITHUB_REPO || "").trim();
+  const direct = (repo || env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
   if (direct) {
     return normalizeRepo(direct);
   }
@@ -166,12 +167,21 @@ async function runSanitizedCommand(
   token: string,
   timeoutMs = 60_000
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const proc = await sandbox.commands.run(command, { timeoutMs });
-  return {
-    stdout: sanitizeOutput(proc.stdout || "", token).trim(),
-    stderr: sanitizeOutput(proc.stderr || "", token).trim(),
-    exitCode: proc.exitCode,
-  };
+  try {
+    const proc = await sandbox.commands.run(command, { timeoutMs });
+    return {
+      stdout: sanitizeOutput(proc.stdout || "", token).trim(),
+      stderr: sanitizeOutput(proc.stderr || "", token).trim(),
+      exitCode: proc.exitCode,
+    };
+  } catch (err: unknown) {
+    const e = err as { stdout?: string; stderr?: string; exitCode?: number; message?: string };
+    return {
+      stdout: sanitizeOutput(e.stdout || "", token).trim(),
+      stderr: sanitizeOutput(e.stderr || e.message || String(err), token).trim(),
+      exitCode: typeof e.exitCode === "number" ? e.exitCode : 1,
+    };
+  }
 }
 
 async function githubApiRequest<T>(
@@ -305,7 +315,7 @@ export async function githubCloneRepo(
 
   const infoRes = await runSanitizedCommand(
     sandbox,
-    `cd ${shellQuote(destDir)} && git rev-parse --abbrev-ref HEAD && git rev-parse --short HEAD`,
+    `cd ${shellQuote(destDir)} && (git symbolic-ref --short HEAD 2>/dev/null || echo "main") && (git rev-parse --short HEAD 2>/dev/null || echo "empty")`,
     token,
     10_000
   );
