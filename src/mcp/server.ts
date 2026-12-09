@@ -1,0 +1,686 @@
+import { z } from "zod";
+import { Env, McpToolResult } from "./types";
+import { E2BSandboxManager } from "../sandbox/e2b-client";
+import {
+  captureWebpageScreenshot,
+  captureBrowserConsoleLogs,
+  dispatchMouseInteraction,
+  dispatchKeyboardInteraction,
+  inspectPageNetworkTraffic,
+  inspectPageDomElement,
+} from "../sandbox/web-tester";
+import {
+  githubCloneRepo,
+  githubRepoStatus,
+  githubBranchManage,
+  githubPullLatest,
+  githubCommitAndPush,
+  githubGitLog,
+  githubRevertCommit,
+  githubCreatePullRequest,
+  githubListPullRequests,
+} from "../sandbox/github-client";
+
+const ExecuteCodeSchema = z.object({
+  code: z.string().min(1).describe("Source code to execute inside the isolated E2B sandbox"),
+  language: z.enum(["python", "javascript"]).default("python").describe("Target runtime language"),
+});
+
+const ExecuteShellCommandSchema = z.object({
+  command: z.string().min(1).describe("Linux Bash command to execute (e.g., 'pip install pandas')"),
+  timeout_seconds: z.number().int().min(1).max(300).default(60).describe("Max execution timeout in seconds"),
+});
+
+const WriteSandboxFileSchema = z.object({
+  path: z.string().min(1).describe("File path inside sandbox, e.g., '/workspace/index.html'"),
+  content: z.string().describe("Full UTF-8 text content to write to the file"),
+});
+
+const ReadSandboxFileSchema = z.object({
+  path: z.string().min(1).describe("Target file path to read from the sandbox filesystem"),
+});
+
+const StartPreviewServerSchema = z.object({
+  command: z.string().min(1).describe("Server command, e.g., 'python3 -m http.server 3000'"),
+  port: z.number().int().min(1024).max(65535).default(3000).describe("Listening TCP port"),
+});
+
+const CapturePageScreenshotSchema = z.object({
+  url: z.string().url().describe("Target URL to capture (e.g., 'http://localhost:3000')"),
+  full_page: z.boolean().default(true).describe("Capture full scrollable page"),
+  device_preset: z.enum(["desktop", "mobile", "tablet"]).default("desktop").describe("Viewport preset"),
+});
+
+const CaptureConsoleLogsSchema = z.object({
+  url: z.string().url().describe("Target URL to collect browser console logs from"),
+  clear_after_read: z.boolean().default(true).describe("Clear console buffer after reading"),
+});
+
+const DispatchMouseActionSchema = z.object({
+  action: z.enum(["click", "hover", "double_click", "scroll"]).describe("Mouse interaction type"),
+  selector: z.string().optional().describe("CSS selector of target element"),
+  coordinates: z.object({ x: z.number(), y: z.number() }).optional().describe("Direct click coordinates"),
+  scroll_delta: z.object({ x: z.number(), y: z.number() }).optional().describe("Scroll wheel delta"),
+  url: z.string().url().optional().describe("Optional URL to open before performing the mouse action"),
+});
+
+const DispatchKeyboardActionSchema = z.object({
+  selector: z.string().optional().describe("CSS selector of input/textarea to focus"),
+  text_to_type: z.string().optional().describe("Text string to type into the focused field"),
+  press_key: z.string().optional().describe("Special key to press, e.g., 'Enter', 'Escape', 'Tab'"),
+  url: z.string().url().optional().describe("Optional URL to open before performing the keyboard action"),
+});
+
+const InspectNetworkTrafficSchema = z.object({
+  url: z.string().url().describe("Target URL to monitor Fetch/XHR/Assets network requests"),
+});
+
+const InspectDomElementSchema = z.object({
+  selector: z.string().min(1).describe("CSS selector of the DOM element to inspect"),
+  url: z.string().url().optional().describe("Optional URL to open before inspecting the element"),
+});
+
+const GitHubCloneRepoSchema = z.object({
+  repo: z.string().optional().describe("Repository in 'owner/repo' format or GitHub URL (defaults to GITHUB_REPO env)"),
+  branch: z.string().optional().describe("Optional branch name to clone or checkout"),
+  target_dir: z.string().optional().describe("Optional destination directory inside sandbox (defaults to /home/user/repos/<repo>)"),
+  depth: z.number().int().min(1).max(1000).optional().describe("Optional shallow clone depth"),
+});
+
+const GitHubRepoStatusSchema = z.object({
+  repo_dir: z.string().optional().describe("Local path of cloned repo inside sandbox"),
+  repo: z.string().optional().describe("Repository name 'owner/repo' (used to locate default repo_dir)"),
+  include_diff: z.boolean().default(false).describe("Include full git diff output (truncated at 20k chars)"),
+});
+
+const GitHubBranchManageSchema = z.object({
+  action: z.enum(["list", "create", "checkout"]).describe("Branch operation to perform (deleting branches is disabled)"),
+  branch: z.string().optional().describe("Target branch name for create or checkout"),
+  base_branch: z.string().optional().describe("Optional base branch when creating a new branch"),
+  repo_dir: z.string().optional().describe("Local path of cloned repo inside sandbox"),
+  repo: z.string().optional().describe("Repository name 'owner/repo'"),
+});
+
+const GitHubPullLatestSchema = z.object({
+  repo_dir: z.string().optional().describe("Local path of cloned repo inside sandbox"),
+  repo: z.string().optional().describe("Repository name 'owner/repo'"),
+  branch: z.string().optional().describe("Optional remote branch to pull"),
+});
+
+const GitHubCommitAndPushSchema = z.object({
+  message: z.string().min(1).describe("Clear commit message describing the changes"),
+  files: z.array(z.string().min(1)).optional().describe("Specific relative file paths to stage (defaults to all changes)"),
+  branch: z.string().optional().describe("Target branch to push (defaults to current branch; force-push is strictly disabled)"),
+  repo_dir: z.string().optional().describe("Local path of cloned repo inside sandbox"),
+  repo: z.string().optional().describe("Repository name 'owner/repo'"),
+});
+
+const GitHubGitLogSchema = z.object({
+  limit: z.number().int().min(1).max(50).default(10).describe("Number of recent commits to display"),
+  branch: z.string().optional().describe("Optional branch name to inspect"),
+  repo_dir: z.string().optional().describe("Local path of cloned repo inside sandbox"),
+  repo: z.string().optional().describe("Repository name 'owner/repo'"),
+});
+
+const GitHubRevertCommitSchema = z.object({
+  commit_sha: z.string().min(7).max(40).describe("Short or full commit SHA to safely revert"),
+  push: z.boolean().default(false).describe("Push the new revert commit to origin immediately"),
+  repo_dir: z.string().optional().describe("Local path of cloned repo inside sandbox"),
+  repo: z.string().optional().describe("Repository name 'owner/repo'"),
+});
+
+const GitHubCreatePullRequestSchema = z.object({
+  title: z.string().min(1).describe("Pull request title"),
+  body: z.string().optional().describe("Markdown description summarizing the changes"),
+  head: z.string().min(1).describe("Source branch containing your commits"),
+  base: z.string().default("main").describe("Target branch to merge into (defaults to 'main')"),
+  repo: z.string().optional().describe("Repository in 'owner/repo' format (defaults to GITHUB_REPO env)"),
+  draft: z.boolean().default(false).describe("Create as a draft pull request"),
+});
+
+const GitHubListPullRequestsSchema = z.object({
+  repo: z.string().optional().describe("Repository in 'owner/repo' format (defaults to GITHUB_REPO env)"),
+  state: z.enum(["open", "closed", "all"]).default("open").describe("Filter PRs by state"),
+  limit: z.number().int().min(1).max(30).default(10).describe("Maximum number of PRs to return"),
+});
+
+export function listMcpTools() {
+  return [
+    {
+      name: "execute_code",
+      description:
+        "Execute Python or Node.js code directly in an isolated sandbox. Use when testing algorithms, processing data, or verifying logic.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          code: { type: "string", description: "Code snippet to execute" },
+          language: { type: "string", enum: ["python", "javascript"], default: "python" },
+        },
+        required: ["code"],
+      },
+    },
+    {
+      name: "execute_shell_command",
+      description:
+        "Run a Linux Bash command in the sandbox. Use to install packages via pip/npm, inspect system files, or fetch resources via curl/wget.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "Terminal command to run" },
+          timeout_seconds: { type: "number", default: 60, description: "Max timeout in seconds" },
+        },
+        required: ["command"],
+      },
+    },
+    {
+      name: "write_sandbox_file",
+      description:
+        "Create or overwrite a file in the sandbox workspace. Use to create project source files (HTML, CSS, JS, Python).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Target file path in sandbox" },
+          content: { type: "string", description: "UTF-8 file content" },
+        },
+        required: ["path", "content"],
+      },
+    },
+    {
+      name: "read_sandbox_file",
+      description:
+        "Read the content of a file in the sandbox workspace. Use to inspect source code or generated output files.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Path to read" },
+        },
+        required: ["path"],
+      },
+    },
+    {
+      name: "reset_sandbox_environment",
+      description:
+        "Wipe the current sandbox environment and initialize a fresh virtual machine. Use when starting an independent task.",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "start_preview_server",
+      description:
+        "Launch a background HTTP server in the sandbox to serve test web pages. Call this BEFORE running UI tests or capturing screenshots.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "Command to start server" },
+          port: { type: "number", default: 3000, description: "Internal port number" },
+        },
+        required: ["command"],
+      },
+    },
+    {
+      name: "capture_page_screenshot",
+      description:
+        "Control Chromium to visit a URL and capture a real PNG screenshot. Returns the image so you can visually inspect layout, colors, and UI completeness.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Target URL, e.g., http://localhost:3000" },
+          full_page: { type: "boolean", default: true },
+          device_preset: { type: "string", enum: ["desktop", "mobile", "tablet"], default: "desktop" },
+        },
+        required: ["url"],
+      },
+    },
+    {
+      name: "capture_console_logs",
+      description:
+        "Collect all browser Console logs (uncaught JS errors, warnings, console.log, console.error). Call right after opening a page to check for frontend crashes.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Webpage URL to monitor logs" },
+          clear_after_read: { type: "boolean", default: true },
+        },
+        required: ["url"],
+      },
+    },
+    {
+      name: "dispatch_mouse_action",
+      description:
+        "Simulate user mouse interactions on the webpage (click, hover, double_click, scroll).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["click", "hover", "double_click", "scroll"] },
+          selector: { type: "string", description: "Optional CSS selector" },
+          coordinates: {
+            type: "object",
+            properties: { x: { type: "number" }, y: { type: "number" } },
+          },
+          scroll_delta: {
+            type: "object",
+            properties: { x: { type: "number" }, y: { type: "number" } },
+          },
+          url: { type: "string", description: "Optional URL to open before the action" },
+        },
+        required: ["action"],
+      },
+    },
+    {
+      name: "dispatch_keyboard_action",
+      description:
+        "Simulate user keyboard typing into inputs/textareas or pressing special keys (Enter, Escape, Tab, Backspace).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          selector: { type: "string", description: "CSS selector of input to focus" },
+          text_to_type: { type: "string", description: "Text string to type" },
+          press_key: { type: "string", description: "Special key name, e.g., Enter" },
+          url: { type: "string", description: "Optional URL to open before the action" },
+        },
+      },
+    },
+    {
+      name: "inspect_network_traffic",
+      description:
+        "Monitor and analyze all network requests (Fetch/XHR/API/Assets) of a webpage to detect 404, 500, or CORS failures.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "URL to inspect network traffic" },
+        },
+        required: ["url"],
+      },
+    },
+    {
+      name: "inspect_dom_element",
+      description:
+        "Inspect detailed properties of an HTML element (bounding box dimensions, computed CSS styles, visibility, and class list).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          selector: { type: "string", description: "CSS selector of target element" },
+          url: { type: "string", description: "Optional URL to open before inspecting" },
+        },
+        required: ["selector"],
+      },
+    },
+    {
+      name: "github_clone_repo",
+      description:
+        "Clone a GitHub repository into the sandbox using the encrypted GITHUB_TOKEN without storing credentials in .git/config.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo: { type: "string", description: "Repository 'owner/repo' or GitHub URL (defaults to GITHUB_REPO)" },
+          branch: { type: "string", description: "Optional branch to clone/checkout" },
+          target_dir: { type: "string", description: "Optional destination path in sandbox" },
+          depth: { type: "number", description: "Optional shallow clone depth" },
+        },
+      },
+    },
+    {
+      name: "github_repo_status",
+      description:
+        "Inspect git status, modified/untracked files, and optional diff for a cloned repository before committing.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_dir: { type: "string", description: "Local path of cloned repo in sandbox" },
+          repo: { type: "string", description: "Repository 'owner/repo' (if using default path)" },
+          include_diff: { type: "boolean", default: false, description: "Include full diff output" },
+        },
+      },
+    },
+    {
+      name: "github_branch_manage",
+      description:
+        "List branches, create and switch to a new feature branch, or checkout an existing branch (branch deletion is disabled).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "create", "checkout"] },
+          branch: { type: "string", description: "Branch name for create or checkout" },
+          base_branch: { type: "string", description: "Optional base branch when creating" },
+          repo_dir: { type: "string", description: "Local path of cloned repo in sandbox" },
+          repo: { type: "string", description: "Repository 'owner/repo'" },
+        },
+        required: ["action"],
+      },
+    },
+    {
+      name: "github_pull_latest",
+      description:
+        "Pull the latest commits from origin into the cloned repository inside the sandbox.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_dir: { type: "string", description: "Local path of cloned repo in sandbox" },
+          repo: { type: "string", description: "Repository 'owner/repo'" },
+          branch: { type: "string", description: "Optional remote branch to pull" },
+        },
+      },
+    },
+    {
+      name: "github_commit_and_push",
+      description:
+        "Stage changes, create a commit, and safely push to origin (force-push is strictly disabled).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          message: { type: "string", description: "Commit message" },
+          files: {
+            type: "array",
+            items: { type: "string" },
+            description: "Specific relative paths to stage (defaults to all changes)",
+          },
+          branch: { type: "string", description: "Branch to push (defaults to current branch)" },
+          repo_dir: { type: "string", description: "Local path of cloned repo in sandbox" },
+          repo: { type: "string", description: "Repository 'owner/repo'" },
+        },
+        required: ["message"],
+      },
+    },
+    {
+      name: "github_git_log",
+      description:
+        "View recent commit history (short SHA, author, relative date, message) of a cloned repository.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          limit: { type: "number", default: 10, description: "Number of commits (1-50)" },
+          branch: { type: "string", description: "Optional branch name" },
+          repo_dir: { type: "string", description: "Local path of cloned repo in sandbox" },
+          repo: { type: "string", description: "Repository 'owner/repo'" },
+        },
+      },
+    },
+    {
+      name: "github_revert_commit",
+      description:
+        "Safely revert a specific commit by creating a new inverse commit without rewriting history.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          commit_sha: { type: "string", description: "Short or full commit SHA to revert" },
+          push: { type: "boolean", default: false, description: "Push the revert commit immediately" },
+          repo_dir: { type: "string", description: "Local path of cloned repo in sandbox" },
+          repo: { type: "string", description: "Repository 'owner/repo'" },
+        },
+        required: ["commit_sha"],
+      },
+    },
+    {
+      name: "github_create_pull_request",
+      description:
+        "Open a new GitHub Pull Request from a pushed feature branch into a target base branch via GitHub REST API.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "Pull request title" },
+          body: { type: "string", description: "Markdown description of changes" },
+          head: { type: "string", description: "Source branch name" },
+          base: { type: "string", default: "main", description: "Target branch (default: main)" },
+          repo: { type: "string", description: "Repository 'owner/repo' (defaults to GITHUB_REPO)" },
+          draft: { type: "boolean", default: false, description: "Open as draft PR" },
+        },
+        required: ["title", "head"],
+      },
+    },
+    {
+      name: "github_list_pull_requests",
+      description:
+        "List pull requests on the GitHub repository to check existing PRs before creating duplicates.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo: { type: "string", description: "Repository 'owner/repo' (defaults to GITHUB_REPO)" },
+          state: { type: "string", enum: ["open", "closed", "all"], default: "open" },
+          limit: { type: "number", default: 10, description: "Max PRs to return (1-30)" },
+        },
+      },
+    },
+  ];
+}
+
+export async function executeMcpTool(
+  toolName: string,
+  rawArgs: Record<string, unknown>,
+  env: Env
+): Promise<McpToolResult> {
+  try {
+    // Pure GitHub REST API tools run directly on Cloudflare Workers without needing E2B
+    if (toolName === "github_create_pull_request") {
+      const params = GitHubCreatePullRequestSchema.parse(rawArgs);
+      const res = await githubCreatePullRequest(env, params);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    if (toolName === "github_list_pull_requests") {
+      const params = GitHubListPullRequestsSchema.parse(rawArgs);
+      const res = await githubListPullRequests(env, params);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    // Khóa E2B_API_KEY được đọc trực tiếp từ Cloudflare Encrypted Secrets (env.E2B_API_KEY)
+    const sandbox = await E2BSandboxManager.getOrCreate(env.E2B_API_KEY);
+
+    switch (toolName) {
+      case "execute_code": {
+        const { code, language } = ExecuteCodeSchema.parse(rawArgs);
+        const start = Date.now();
+        const execution = await sandbox.runCode(code, { language, timeoutMs: 60_000 });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  stdout: execution.logs.stdout.join("\n"),
+                  stderr: execution.logs.stderr.join("\n"),
+                  execution_time_ms: Date.now() - start,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+          isError: Boolean(execution.error),
+        };
+      }
+
+      case "execute_shell_command": {
+        const { command, timeout_seconds } = ExecuteShellCommandSchema.parse(rawArgs);
+        const proc = await sandbox.commands.run(command, { timeoutMs: timeout_seconds * 1000 });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  output: (proc.stdout + "\n" + proc.stderr).trim(),
+                  exit_code: proc.exitCode,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+          isError: proc.exitCode !== 0,
+        };
+      }
+
+      case "write_sandbox_file": {
+        const { path, content } = WriteSandboxFileSchema.parse(rawArgs);
+        await sandbox.files.write(path, content);
+        const bytes = new TextEncoder().encode(content).byteLength;
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ success: true, path, bytes_written: bytes }, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "read_sandbox_file": {
+        const { path } = ReadSandboxFileSchema.parse(rawArgs);
+        const content = await sandbox.files.read(path);
+        const size = new TextEncoder().encode(content).byteLength;
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ path, content, size }, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "reset_sandbox_environment": {
+        await E2BSandboxManager.reset(env.E2B_API_KEY);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ status: "cleared", timestamp: new Date().toISOString() }, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "start_preview_server": {
+        const { command, port } = StartPreviewServerSchema.parse(rawArgs);
+        await sandbox.commands.run(command, { background: true });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                { status: "running", port, local_url: `http://localhost:${port}` },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+
+      case "capture_page_screenshot": {
+        const params = CapturePageScreenshotSchema.parse(rawArgs);
+        const base64Png = await captureWebpageScreenshot(sandbox, params);
+        return {
+          content: [
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: base64Png,
+            },
+          ],
+        };
+      }
+
+      case "capture_console_logs": {
+        const params = CaptureConsoleLogsSchema.parse(rawArgs);
+        const logs = await captureBrowserConsoleLogs(sandbox, params);
+        return {
+          content: [{ type: "text", text: JSON.stringify(logs, null, 2) }],
+        };
+      }
+
+      case "dispatch_mouse_action": {
+        const params = DispatchMouseActionSchema.parse(rawArgs);
+        const res = await dispatchMouseInteraction(sandbox, params);
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        };
+      }
+
+      case "dispatch_keyboard_action": {
+        const params = DispatchKeyboardActionSchema.parse(rawArgs);
+        const res = await dispatchKeyboardInteraction(sandbox, params);
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        };
+      }
+
+      case "inspect_network_traffic": {
+        const params = InspectNetworkTrafficSchema.parse(rawArgs);
+        const traffic = await inspectPageNetworkTraffic(sandbox, params.url);
+        return {
+          content: [{ type: "text", text: JSON.stringify(traffic, null, 2) }],
+        };
+      }
+
+      case "inspect_dom_element": {
+        const params = InspectDomElementSchema.parse(rawArgs);
+        const domInfo = await inspectPageDomElement(sandbox, params.selector, params.url);
+        return {
+          content: [{ type: "text", text: JSON.stringify(domInfo, null, 2) }],
+        };
+      }
+
+      case "github_clone_repo": {
+        const params = GitHubCloneRepoSchema.parse(rawArgs);
+        const res = await githubCloneRepo(sandbox, env, params);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+
+      case "github_repo_status": {
+        const params = GitHubRepoStatusSchema.parse(rawArgs);
+        const res = await githubRepoStatus(sandbox, env, params);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+
+      case "github_branch_manage": {
+        const params = GitHubBranchManageSchema.parse(rawArgs);
+        const res = await githubBranchManage(sandbox, env, params);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+
+      case "github_pull_latest": {
+        const params = GitHubPullLatestSchema.parse(rawArgs);
+        const res = await githubPullLatest(sandbox, env, params);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+
+      case "github_commit_and_push": {
+        const params = GitHubCommitAndPushSchema.parse(rawArgs);
+        const res = await githubCommitAndPush(sandbox, env, params);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+
+      case "github_git_log": {
+        const params = GitHubGitLogSchema.parse(rawArgs);
+        const res = await githubGitLog(sandbox, env, params);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+
+      case "github_revert_commit": {
+        const params = GitHubRevertCommitSchema.parse(rawArgs);
+        const res = await githubRevertCommit(sandbox, env, params);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      }
+
+      default:
+        return {
+          content: [{ type: "text", text: `Unknown MCP tool: ${toolName}` }],
+          isError: true,
+        };
+    }
+  } catch (error: unknown) {
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const safeMessage = env.GITHUB_TOKEN
+      ? rawMessage.split(env.GITHUB_TOKEN).join("[REDACTED]")
+      : rawMessage;
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Tool "${toolName}" failed: ${safeMessage}`,
+        },
+      ],
+      isError: true,
+    };
+  }
+}
