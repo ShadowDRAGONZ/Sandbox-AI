@@ -6,7 +6,8 @@ export function renderHumanWebPortal(origin: string, workerName: string, env: En
   const hasE2bSecret = Boolean(env.E2B_API_KEY);
   const hasAuthSecret = Boolean(env.AUTH_TOKEN);
   const hasGithubSecret = Boolean(env.GITHUB_TOKEN);
-  const hasGithubRepo = Boolean(env.GITHUB_REPO);
+  const hasCfToken = Boolean(env.CLOUDFLARE_API_TOKEN);
+  const hasCfAccount = Boolean(env.CLOUDFLARE_ACCOUNT_ID);
 
   return `<!DOCTYPE html>
 <html lang="vi" class="dark">
@@ -38,7 +39,7 @@ export function renderHumanWebPortal(origin: string, workerName: string, env: En
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
         <h2 class="text-base font-semibold">1. Kết nối Gemini Desktop App (3 Bước)</h2>
         <ol class="text-xs text-slate-300 space-y-2 list-decimal list-inside">
-          <li>Đảm bảo đã thêm <code class="text-indigo-300">E2B_API_KEY</code>, <code class="text-indigo-300">AUTH_TOKEN</code> (và <code class="text-indigo-300">GITHUB_TOKEN</code> nếu dùng GitHub) trong mục <strong>Settings ➔ Variables and Secrets</strong> của Cloudflare.</li>
+          <li>Thêm <code class="text-indigo-300">E2B_API_KEY</code>, <code class="text-indigo-300">AUTH_TOKEN</code>, <code class="text-indigo-300">GITHUB_TOKEN</code>, <code class="text-indigo-300">CLOUDFLARE_API_TOKEN</code> và <code class="text-indigo-300">CLOUDFLARE_ACCOUNT_ID</code> trong mục <strong>Settings ➔ Variables and Secrets</strong>.</li>
           <li>Sao chép mẫu đường dẫn MCP SSE bên dưới và thay bằng khóa <code class="text-indigo-300">AUTH_TOKEN</code> của bạn.</li>
           <li>Dán vào phần cấu hình MCP Server trong Gemini Desktop App.</li>
         </ol>
@@ -56,19 +57,23 @@ export function renderHumanWebPortal(origin: string, workerName: string, env: En
         <div class="space-y-2 text-xs font-mono">
           <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
             <span>env.E2B_API_KEY</span>
-            <span class="${hasE2bSecret ? 'text-emerald-400' : 'text-amber-400'}">${hasE2bSecret ? 'Configured (Encrypted)' : 'Missing in Cloudflare Dashboard'}</span>
+            <span class="${hasE2bSecret ? 'text-emerald-400' : 'text-amber-400'}">${hasE2bSecret ? 'Configured (Encrypted)' : 'Missing'}</span>
           </div>
           <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
             <span>env.AUTH_TOKEN</span>
-            <span class="${hasAuthSecret ? 'text-emerald-400' : 'text-amber-400'}">${hasAuthSecret ? 'Configured (Encrypted)' : 'Missing in Cloudflare Dashboard'}</span>
+            <span class="${hasAuthSecret ? 'text-emerald-400' : 'text-amber-400'}">${hasAuthSecret ? 'Configured (Encrypted)' : 'Missing'}</span>
           </div>
           <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
             <span>env.GITHUB_TOKEN</span>
             <span class="${hasGithubSecret ? 'text-emerald-400' : 'text-slate-400'}">${hasGithubSecret ? 'Configured (Encrypted)' : 'Optional (Not Set)'}</span>
           </div>
           <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
-            <span>env.GITHUB_REPO</span>
-            <span class="${hasGithubRepo ? 'text-emerald-400' : 'text-slate-400'}">${hasGithubRepo ? 'Configured (Default Repo)' : 'Optional (Pass per call)'}</span>
+            <span>env.CLOUDFLARE_API_TOKEN</span>
+            <span class="${hasCfToken ? 'text-emerald-400' : 'text-slate-400'}">${hasCfToken ? 'Configured (Encrypted)' : 'Optional (Not Set)'}</span>
+          </div>
+          <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
+            <span>env.CLOUDFLARE_ACCOUNT_ID</span>
+            <span class="${hasCfAccount ? 'text-emerald-400' : 'text-slate-400'}">${hasCfAccount ? 'Configured' : 'Optional (Not Set)'}</span>
           </div>
         </div>
       </div>

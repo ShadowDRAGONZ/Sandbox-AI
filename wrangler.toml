@@ -10,11 +10,13 @@ GITHUB_REPO = "ShadowDRAGONZ/Download-file-tam"
 
 # ============================================================================
 # BẢO MẬT TUYỆT ĐỐI (ZERO-CODE SECRETS POLICY):
-# Tuyệt đối KHÔNG khai báo E2B_API_KEY, AUTH_TOKEN hoặc GITHUB_TOKEN tại đây.
-# Hãy cấu hình trực tiếp trên giao diện Cloudflare Workers Dashboard:
+# Tuyệt đối KHÔNG khai báo bất kỳ API key hoặc token nào tại đây.
+# Cấu hình trực tiếp trên Cloudflare Workers Dashboard:
 # Workers & Pages -> gemini-cloud-sandbox -> Settings -> Variables and Secrets -> Add:
-#   1. E2B_API_KEY  (Type: Secret / Encrypted)
-#   2. AUTH_TOKEN   (Type: Secret / Encrypted)
-#   3. GITHUB_TOKEN (Type: Secret / Encrypted — Fine-grained PAT khóa vào 1 repo)
+#   1. E2B_API_KEY           (Type: Secret / Encrypted)
+#   2. AUTH_TOKEN            (Type: Secret / Encrypted — khuyến nghị >= 32 ký tự ngẫu nhiên)
+#   3. GITHUB_TOKEN          (Type: Secret / Encrypted — Fine-grained PAT khóa vào 1 repo)
+#   4. CLOUDFLARE_API_TOKEN  (Type: Secret / Encrypted — Custom API Token của tài khoản phụ)
+#   5. CLOUDFLARE_ACCOUNT_ID (Type: Secret hoặc Text — Account ID 32 ký tự hex của tài khoản phụ)
 # Cloudflare sẽ tự động mã hóa và bơm vào biến `env` lúc Runtime.
 # ============================================================================

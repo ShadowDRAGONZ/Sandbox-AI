@@ -246,7 +246,7 @@ export async function githubCloneRepo(
   const branch = options.branch ? validateBranchName(options.branch) : undefined;
 
   const authorName = env.GITHUB_AUTHOR_NAME?.trim() || "Gemini Cloud Sandbox";
-  const authorEmail = env.GITHUB_AUTHOR_EMAIL?.trim() || "sandbox@users.noreply.github.com";
+  const authorEmail = env.GITHUB_AUTHOR_EMAIL?.trim() || "gemini-cloud-sandbox-bot@users.noreply.github.com";
 
   // Check if directory already has a git repo
   const checkRes = await runSanitizedCommand(
@@ -485,7 +485,7 @@ export async function githubCommitAndPush(
   }
 
   const authorName = env.GITHUB_AUTHOR_NAME?.trim() || "Gemini Cloud Sandbox";
-  const authorEmail = env.GITHUB_AUTHOR_EMAIL?.trim() || "sandbox@users.noreply.github.com";
+  const authorEmail = env.GITHUB_AUTHOR_EMAIL?.trim() || "gemini-cloud-sandbox-bot@users.noreply.github.com";
 
   // Determine target branch
   let targetBranch = options.branch ? validateBranchName(options.branch) : "";
@@ -611,7 +611,7 @@ export async function githubRevertCommit(
   const sha = validateCommitSha(options.commit_sha);
 
   const authorName = env.GITHUB_AUTHOR_NAME?.trim() || "Gemini Cloud Sandbox";
-  const authorEmail = env.GITHUB_AUTHOR_EMAIL?.trim() || "sandbox@users.noreply.github.com";
+  const authorEmail = env.GITHUB_AUTHOR_EMAIL?.trim() || "gemini-cloud-sandbox-bot@users.noreply.github.com";
 
   const revertCmd = [
     `cd ${shellQuote(dir)}`,

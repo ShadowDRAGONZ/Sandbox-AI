@@ -1,56 +1,34 @@
-# gemini-cloud-sandbox — Cloud Sandbox, Web Testing & GitHub MCP Server
+# gemini-cloud-sandbox — Cloud Sandbox, Web Testing, GitHub & Cloudflare Deploy MCP Server
 
-Dự án Cloudflare Workers MCP Server (HTTP/SSE) kết nối **Gemini Desktop App** với **E2B Cloud MicroVM**, **Playwright Chromium** và **GitHub (Fine-grained PAT)**.
+Dự án Cloudflare Workers MCP Server (HTTP/SSE) kết nối **Gemini Desktop App** với **E2B Cloud MicroVM**, **Playwright Chromium**, **GitHub (Fine-grained PAT)** và **Cloudflare Pages / Workers / D1**.
 
-## 1. Cách đẩy lên GitHub (Git Push)
-
-Sau khi giải nén gói ZIP này, mở Terminal tại thư mục dự án và chạy:
-
-```bash
-git init
-git add .
-git commit -m "feat: add secure github mcp tools to gemini-cloud-sandbox"
-git branch -M main
-git remote add origin https://github.com/<TEN_GITHUB_CUA_BAN>/gemini-cloud-sandbox.git
-git push -u origin main
-```
-
-*(Hoặc bạn có thể kéo thả trực tiếp các file trong thư mục này lên giao diện web GitHub -> **Add file** -> **Upload files**).*
-
-## 2. Kết nối Git với Cloudflare Workers (Auto CI/CD)
-
-1. Truy cập [Cloudflare Dashboard](https://dash.cloudflare.com) -> **Compute (Workers & Pages)**.
-2. Nhấn **Create application** -> Tab **Workers** -> Nhấn **Connect to Git**.
-3. Chọn repository `gemini-cloud-sandbox` vừa tạo trên GitHub và nhấn **Save and Deploy**.
-
-## 3. Cấu hình Biến Môi Trường Bảo Mật (Zero-Code Secrets)
+## 1. Cấu hình Biến Môi Trường Bảo Mật (Zero-Code Secrets)
 
 Vào Worker `gemini-cloud-sandbox` trên Cloudflare -> Tab **Settings** -> **Variables and Secrets** -> Nhấn **+ Add**:
 
-- **`E2B_API_KEY`** (Chọn loại **Secret**): Nhập API Key lấy từ [e2b.dev](https://e2b.dev).
-- **`AUTH_TOKEN`** (Chọn loại **Secret**): Nhập chuỗi mật khẩu tự chọn để bảo vệ đường dẫn MCP của bạn.
-- **`GITHUB_TOKEN`** (Chọn loại **Secret**): Nhập **Fine-grained Personal Access Token** từ GitHub (Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens).
-  - **Repository access:** Chọn **Only select repositories** (1 hoặc vài repo cần dùng).
-  - **Permissions:** Chỉ cần cấp `Contents: Read and write` và `Pull requests: Read and write`.
-- **`GITHUB_REPO`** (Chọn loại **Text**, không bắt buộc): Repo mặc định dạng `owner/repo` để AI không cần truyền tên repo mỗi lần gọi tool.
-- **`ENVIRONMENT`** (Chọn loại **Text**): `production`
+- **`E2B_API_KEY`** (**Secret**): API Key từ [e2b.dev](https://e2b.dev).
+- **`AUTH_TOKEN`** (**Secret**): Mật khẩu dài ngẫu nhiên (>= 32 ký tự) để bảo vệ cổng MCP.
+- **`GITHUB_TOKEN`** (**Secret**): Fine-grained PAT cấp `Contents: Read and write` và `Pull requests: Read and write` cho repo cố định.
+- **`CLOUDFLARE_API_TOKEN`** (**Secret**): Custom API Token từ tài khoản Cloudflare phụ, cấp quyền:
+  - `Workers Scripts: Edit`
+  - `Cloudflare Pages: Edit`
+  - `D1: Edit`
+  - `Account Settings: Read`
+- **`CLOUDFLARE_ACCOUNT_ID`** (**Secret** hoặc **Text**): Account ID (32 ký tự hex) của tài khoản Cloudflare phụ.
 
-## 4. Danh sách công cụ GitHub được tích hợp
+## 2. Danh sách công cụ Cloudflare (6 Tools)
 
-- `github_clone_repo` — Clone repo bằng auth header lúc chạy (không lưu token vào `.git/config`).
-- `github_repo_status` — Xem `git status`, `diff --stat` và `git diff`.
-- `github_branch_manage` — Liệt kê, tạo hoặc chuyển nhánh (cấm xóa nhánh).
-- `github_pull_latest` — Kéo code mới nhất từ `origin`.
-- `github_commit_and_push` — Stage, commit và push an toàn (cấm tuyệt đối `--force`).
-- `github_git_log` — Xem lịch sử commit gần nhất.
-- `github_revert_commit` — Hoàn tác commit an toàn bằng `git revert` (không viết lại lịch sử).
-- `github_create_pull_request` — Mở Pull Request qua GitHub REST API.
-- `github_list_pull_requests` — Xem danh sách Pull Request hiện có.
+- `cf_pages_manage` — Liệt kê, tạo project Cloudflare Pages và xem danh sách deployment / link preview.
+- `cf_deploy_pages` — Deploy thư mục tĩnh từ sandbox lên Cloudflare Pages (tự tạo project nếu chưa có).
+- `cf_worker_deploy` — Build & deploy Cloudflare Worker qua Wrangler (hỗ trợ `dry_run`, chặn ghi đè `gemini-cloud-sandbox`).
+- `cf_worker_manage` — Liệt kê Workers, xem/thêm/xóa Secrets của Worker đích.
+- `cf_d1_manage` — Liệt kê, tạo database D1 mới và chạy SQL / migration có tham số (`params`).
+- `cf_delete_resource` — Xóa Worker, Pages project hoặc D1 nháp (yêu cầu `confirm: true`, cấm tuyệt đối xóa `gemini-cloud-sandbox`).
 
-## 5. Kết nối vào Gemini Desktop App
+## 3. Các lớp bảo mật đã tích hợp
 
-Dán đường dẫn sau vào cấu hình MCP Server trên Gemini Desktop:
-
-```
-https://gemini-cloud-sandbox.<ten-subdomain-cua-ban>.workers.dev/sse?token=<MAT_KHAU_AUTH_TOKEN_CUA_BAN>
-```
+- So sánh `AUTH_TOKEN` hằng thời gian (`SHA-256` + XOR) chống timing attack và giới hạn brute-force theo IP (`429 Too Many Requests`).
+- Tự động lọc che toàn bộ secrets (`E2B_API_KEY`, `AUTH_TOKEN`, `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN` cả bản gốc lẫn Base64) khỏi mọi kết quả trả về và thông báo lỗi.
+- Không lưu token GitHub hay Cloudflare xuống ổ cứng sandbox; chỉ truyền tạm qua biến môi trường hoặc header trong phiên chạy lệnh.
+- Chặn cứng ghi đè/xóa chính Worker `gemini-cloud-sandbox`, kiểm tra regex tên tài nguyên, chặn path traversal (`..`) và giới hạn payload POST tối đa 2 MB.
+- Đầy đủ HTTP Security Headers (`HSTS`, `CSP`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`).

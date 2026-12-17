@@ -9,7 +9,6 @@ export interface Env {
   AUTH_TOKEN: string;
   /**
    * GitHub Fine-grained Personal Access Token (Encrypted Secret)
-   * Khuyến nghị chỉ cấp quyền cho 1 hoặc vài repo cụ thể (Contents + Pull requests: Read & Write)
    */
   GITHUB_TOKEN?: string;
   /**
@@ -21,6 +20,14 @@ export interface Env {
    */
   GITHUB_AUTHOR_NAME?: string;
   GITHUB_AUTHOR_EMAIL?: string;
+  /**
+   * Cloudflare Custom API Token (Encrypted Secret — dùng tài khoản phụ)
+   */
+  CLOUDFLARE_API_TOKEN?: string;
+  /**
+   * Cloudflare Account ID 32 ký tự hex (Encrypted Secret hoặc Plaintext Variable)
+   */
+  CLOUDFLARE_ACCOUNT_ID?: string;
   ENVIRONMENT?: string;
 }
 

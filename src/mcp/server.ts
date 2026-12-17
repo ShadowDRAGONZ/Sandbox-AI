@@ -20,6 +20,15 @@ import {
   githubCreatePullRequest,
   githubListPullRequests,
 } from "../sandbox/github-client";
+import {
+  cfPagesManage,
+  cfDeployPages,
+  cfWorkerDeploy,
+  cfWorkerManage,
+  cfD1Manage,
+  cfDeleteResource,
+} from "../sandbox/cloudflare-client";
+import { redactSecrets } from "../utils/security";
 
 const ExecuteCodeSchema = z.object({
   code: z.string().min(1).describe("Source code to execute inside the isolated E2B sandbox"),
@@ -142,6 +151,46 @@ const GitHubListPullRequestsSchema = z.object({
   repo: z.string().optional().describe("Repository in 'owner/repo' format (defaults to GITHUB_REPO env)"),
   state: z.enum(["open", "closed", "all"]).default("open").describe("Filter PRs by state"),
   limit: z.number().int().min(1).max(30).default(10).describe("Maximum number of PRs to return"),
+});
+
+const CfPagesManageSchema = z.object({
+  action: z.enum(["list", "create", "deployments"]),
+  project_name: z.string().optional(),
+  production_branch: z.string().optional(),
+});
+
+const CfDeployPagesSchema = z.object({
+  project_name: z.string().min(1),
+  directory: z.string().min(1),
+  branch: z.string().optional(),
+  commit_message: z.string().optional(),
+});
+
+const CfWorkerDeploySchema = z.object({
+  project_dir: z.string().min(1),
+  worker_name: z.string().optional(),
+  dry_run: z.boolean().default(false),
+});
+
+const CfWorkerManageSchema = z.object({
+  action: z.enum(["list", "list_secrets", "set_secret", "delete_secret"]),
+  worker_name: z.string().optional(),
+  secret_name: z.string().optional(),
+  secret_value: z.string().optional(),
+});
+
+const CfD1ManageSchema = z.object({
+  action: z.enum(["list", "create", "query"]),
+  database_name: z.string().optional(),
+  database_id: z.string().optional(),
+  sql: z.string().optional(),
+  params: z.array(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+});
+
+const CfDeleteResourceSchema = z.object({
+  resource_type: z.enum(["worker", "pages", "d1"]),
+  name_or_id: z.string().min(1),
+  confirm: z.boolean(),
 });
 
 export function listMcpTools() {
@@ -439,7 +488,110 @@ export function listMcpTools() {
         },
       },
     },
+    {
+      name: "cf_pages_manage",
+      description:
+        "List Cloudflare Pages projects, create a new Pages project, or inspect recent deployments and preview URLs.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "create", "deployments"] },
+          project_name: { type: "string", description: "Pages project name (lowercase alphanumeric + hyphens)" },
+          production_branch: { type: "string", default: "main", description: "Production branch for new project" },
+        },
+        required: ["action"],
+      },
+    },
+    {
+      name: "cf_deploy_pages",
+      description:
+        "Deploy a static directory from the sandbox directly to Cloudflare Pages (auto-creates the project if needed) and return the live *.pages.dev URL.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project_name: { type: "string", description: "Target Cloudflare Pages project name" },
+          directory: { type: "string", description: "Absolute directory path inside sandbox (e.g., '/home/user/site/dist')" },
+          branch: { type: "string", default: "main", description: "Deployment branch (use a feature branch for preview URLs)" },
+          commit_message: { type: "string", description: "Optional deployment note" },
+        },
+        required: ["project_name", "directory"],
+      },
+    },
+    {
+      name: "cf_worker_deploy",
+      description:
+        "Build and deploy a Cloudflare Worker project from the sandbox via Wrangler (supports dry_run; modifying 'gemini-cloud-sandbox' is blocked).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project_dir: { type: "string", description: "Absolute project directory containing wrangler.toml" },
+          worker_name: { type: "string", description: "Optional Worker script name override" },
+          dry_run: { type: "boolean", default: false, description: "Validate bundle without deploying live" },
+        },
+        required: ["project_dir"],
+      },
+    },
+    {
+      name: "cf_worker_manage",
+      description:
+        "List Cloudflare Workers scripts or list/set/delete encrypted Worker secrets (modifying 'gemini-cloud-sandbox' is blocked).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "list_secrets", "set_secret", "delete_secret"] },
+          worker_name: { type: "string", description: "Target Worker script name" },
+          secret_name: { type: "string", description: "Secret key name (e.g., API_KEY)" },
+          secret_value: { type: "string", description: "Secret value when setting a secret" },
+        },
+        required: ["action"],
+      },
+    },
+    {
+      name: "cf_d1_manage",
+      description:
+        "List Cloudflare D1 databases, create a new D1 database, or run parameterized SQL queries/migrations against a D1 database.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "create", "query"] },
+          database_name: { type: "string", description: "Database name for 'create'" },
+          database_id: { type: "string", description: "Database UUID for 'query'" },
+          sql: { type: "string", description: "SQL statement to execute" },
+          params: {
+            type: "array",
+            items: { type: ["string", "number", "boolean", "null"] },
+            description: "Optional bound query parameters",
+          },
+        },
+        required: ["action"],
+      },
+    },
+    {
+      name: "cf_delete_resource",
+      description:
+        "Delete a temporary Cloudflare Worker, Pages project, or D1 database (requires confirm: true; deleting 'gemini-cloud-sandbox' is blocked).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          resource_type: { type: "string", enum: ["worker", "pages", "d1"] },
+          name_or_id: { type: "string", description: "Worker name, Pages project name, or D1 database UUID" },
+          confirm: { type: "boolean", description: "Must be true to execute deletion" },
+        },
+        required: ["resource_type", "name_or_id", "confirm"],
+      },
+    },
   ];
+}
+
+function scrubToolResult(result: McpToolResult, env: Env): McpToolResult {
+  return {
+    ...result,
+    content: result.content.map((block) =>
+      block.type === "text" && typeof block.text === "string"
+        ? { ...block, text: redactSecrets(block.text, env) }
+        : block
+    ),
+  };
 }
 
 export async function executeMcpTool(
@@ -448,20 +600,44 @@ export async function executeMcpTool(
   env: Env
 ): Promise<McpToolResult> {
   try {
-    // Pure GitHub REST API tools run directly on Cloudflare Workers without needing E2B
+    // Pure REST API tools run directly on Cloudflare Workers without booting E2B
     if (toolName === "github_create_pull_request") {
       const params = GitHubCreatePullRequestSchema.parse(rawArgs);
       const res = await githubCreatePullRequest(env, params);
-      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
     }
 
     if (toolName === "github_list_pull_requests") {
       const params = GitHubListPullRequestsSchema.parse(rawArgs);
       const res = await githubListPullRequests(env, params);
-      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
     }
 
-    // Khóa E2B_API_KEY được đọc trực tiếp từ Cloudflare Encrypted Secrets (env.E2B_API_KEY)
+    if (toolName === "cf_pages_manage") {
+      const params = CfPagesManageSchema.parse(rawArgs);
+      const res = await cfPagesManage(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "cf_worker_manage") {
+      const params = CfWorkerManageSchema.parse(rawArgs);
+      const res = await cfWorkerManage(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "cf_d1_manage") {
+      const params = CfD1ManageSchema.parse(rawArgs);
+      const res = await cfD1Manage(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "cf_delete_resource") {
+      const params = CfDeleteResourceSchema.parse(rawArgs);
+      const res = await cfDeleteResource(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    // E2B-backed tools
     const sandbox = await E2BSandboxManager.getOrCreate(env.E2B_API_KEY);
 
     switch (toolName) {
@@ -469,44 +645,50 @@ export async function executeMcpTool(
         const { code, language } = ExecuteCodeSchema.parse(rawArgs);
         const start = Date.now();
         const execution = await sandbox.runCode(code, { language, timeoutMs: 60_000 });
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                {
-                  stdout: execution.logs.stdout.join("\n"),
-                  stderr: execution.logs.stderr.join("\n"),
-                  execution_time_ms: Date.now() - start,
-                },
-                null,
-                2
-              ),
-            },
-          ],
-          isError: Boolean(execution.error),
-        };
+        return scrubToolResult(
+          {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    stdout: execution.logs.stdout.join("\n"),
+                    stderr: execution.logs.stderr.join("\n"),
+                    execution_time_ms: Date.now() - start,
+                  },
+                  null,
+                  2
+                ),
+              },
+            ],
+            isError: Boolean(execution.error),
+          },
+          env
+        );
       }
 
       case "execute_shell_command": {
         const { command, timeout_seconds } = ExecuteShellCommandSchema.parse(rawArgs);
         const proc = await sandbox.commands.run(command, { timeoutMs: timeout_seconds * 1000 });
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                {
-                  output: (proc.stdout + "\n" + proc.stderr).trim(),
-                  exit_code: proc.exitCode,
-                },
-                null,
-                2
-              ),
-            },
-          ],
-          isError: proc.exitCode !== 0,
-        };
+        return scrubToolResult(
+          {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    output: (proc.stdout + "\n" + proc.stderr).trim(),
+                    exit_code: proc.exitCode,
+                  },
+                  null,
+                  2
+                ),
+              },
+            ],
+            isError: proc.exitCode !== 0,
+          },
+          env
+        );
       }
 
       case "write_sandbox_file": {
@@ -527,14 +709,17 @@ export async function executeMcpTool(
         const { path } = ReadSandboxFileSchema.parse(rawArgs);
         const content = await sandbox.files.read(path);
         const size = new TextEncoder().encode(content).byteLength;
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({ path, content, size }, null, 2),
-            },
-          ],
-        };
+        return scrubToolResult(
+          {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ path, content, size }, null, 2),
+              },
+            ],
+          },
+          env
+        );
       }
 
       case "reset_sandbox_environment": {
@@ -583,83 +768,85 @@ export async function executeMcpTool(
       case "capture_console_logs": {
         const params = CaptureConsoleLogsSchema.parse(rawArgs);
         const logs = await captureBrowserConsoleLogs(sandbox, params);
-        return {
-          content: [{ type: "text", text: JSON.stringify(logs, null, 2) }],
-        };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(logs, null, 2) }] }, env);
       }
 
       case "dispatch_mouse_action": {
         const params = DispatchMouseActionSchema.parse(rawArgs);
         const res = await dispatchMouseInteraction(sandbox, params);
-        return {
-          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       case "dispatch_keyboard_action": {
         const params = DispatchKeyboardActionSchema.parse(rawArgs);
         const res = await dispatchKeyboardInteraction(sandbox, params);
-        return {
-          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-        };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       case "inspect_network_traffic": {
         const params = InspectNetworkTrafficSchema.parse(rawArgs);
         const traffic = await inspectPageNetworkTraffic(sandbox, params.url);
-        return {
-          content: [{ type: "text", text: JSON.stringify(traffic, null, 2) }],
-        };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(traffic, null, 2) }] }, env);
       }
 
       case "inspect_dom_element": {
         const params = InspectDomElementSchema.parse(rawArgs);
         const domInfo = await inspectPageDomElement(sandbox, params.selector, params.url);
-        return {
-          content: [{ type: "text", text: JSON.stringify(domInfo, null, 2) }],
-        };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(domInfo, null, 2) }] }, env);
       }
 
       case "github_clone_repo": {
         const params = GitHubCloneRepoSchema.parse(rawArgs);
         const res = await githubCloneRepo(sandbox, env, params);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       case "github_repo_status": {
         const params = GitHubRepoStatusSchema.parse(rawArgs);
         const res = await githubRepoStatus(sandbox, env, params);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       case "github_branch_manage": {
         const params = GitHubBranchManageSchema.parse(rawArgs);
         const res = await githubBranchManage(sandbox, env, params);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       case "github_pull_latest": {
         const params = GitHubPullLatestSchema.parse(rawArgs);
         const res = await githubPullLatest(sandbox, env, params);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       case "github_commit_and_push": {
         const params = GitHubCommitAndPushSchema.parse(rawArgs);
         const res = await githubCommitAndPush(sandbox, env, params);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       case "github_git_log": {
         const params = GitHubGitLogSchema.parse(rawArgs);
         const res = await githubGitLog(sandbox, env, params);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       case "github_revert_commit": {
         const params = GitHubRevertCommitSchema.parse(rawArgs);
         const res = await githubRevertCommit(sandbox, env, params);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "cf_deploy_pages": {
+        const params = CfDeployPagesSchema.parse(rawArgs);
+        const res = await cfDeployPages(sandbox, env, params);
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "cf_worker_deploy": {
+        const params = CfWorkerDeploySchema.parse(rawArgs);
+        const res = await cfWorkerDeploy(sandbox, env, params);
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
       default:
@@ -670,14 +857,11 @@ export async function executeMcpTool(
     }
   } catch (error: unknown) {
     const rawMessage = error instanceof Error ? error.message : String(error);
-    const safeMessage = env.GITHUB_TOKEN
-      ? rawMessage.split(env.GITHUB_TOKEN).join("[REDACTED]")
-      : rawMessage;
     return {
       content: [
         {
           type: "text",
-          text: `Tool "${toolName}" failed: ${safeMessage}`,
+          text: `Tool "${toolName}" failed: ${redactSecrets(rawMessage, env)}`,
         },
       ],
       isError: true,

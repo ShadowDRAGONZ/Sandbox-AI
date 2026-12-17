@@ -1,5 +1,6 @@
 import { Env, JsonRpcRequest } from "./types";
 import { listMcpTools, executeMcpTool } from "./server";
+import { applySecurityHeaders } from "../utils/security";
 
 const activeStreams = new Map<string, WritableStreamDefaultWriter<Uint8Array>>();
 const encoder = new TextEncoder();
@@ -24,8 +25,8 @@ export function createSseResponse(
 
   ctx.waitUntil(
     (async () => {
-      // Đảm bảo trả về URL tuyệt đối (Absolute URL) theo chuẩn Model Context Protocol specification
-      const messageEndpoint = `${url.origin}/messages?sessionId=${sessionId}&token=${encodeURIComponent(token)}`;
+      const tokenPart = token ? `&token=${encodeURIComponent(token)}` : "";
+      const messageEndpoint = `${url.origin}/messages?sessionId=${sessionId}${tokenPart}`;
       await sendEvent("endpoint", messageEndpoint);
 
       const interval = setInterval(async () => {
@@ -47,12 +48,12 @@ export function createSseResponse(
 
   return new Response(readable, {
     status: 200,
-    headers: {
+    headers: applySecurityHeaders({
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       "Connection": "keep-alive",
       "Access-Control-Allow-Origin": "*",
-    },
+    }),
   });
 }
 
@@ -65,7 +66,10 @@ export async function handleJsonRpcMessage(request: Request, env: Env): Promise<
   try {
     body = (await request.json()) as JsonRpcRequest;
   } catch {
-    return Response.json({ error: "Invalid JSON payload" }, { status: 400 });
+    return Response.json(
+      { error: "Invalid JSON payload" },
+      { status: 400, headers: applySecurityHeaders() }
+    );
   }
 
   let responsePayload: Record<string, unknown>;
@@ -77,7 +81,7 @@ export async function handleJsonRpcMessage(request: Request, env: Env): Promise<
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "gemini-cloud-sandbox", version: "2.1.0" },
+        serverInfo: { name: "gemini-cloud-sandbox", version: "2.2.0" },
       },
     };
   } else if (body.method === "tools/list") {
@@ -115,11 +119,11 @@ export async function handleJsonRpcMessage(request: Request, env: Env): Promise<
 
   return Response.json(responsePayload, {
     status: 200,
-    headers: {
+    headers: applySecurityHeaders({
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS, HEAD",
-      "Access-Control-Allow-Headers": "*",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept",
       "Content-Type": "application/json",
-    },
+    }),
   });
 }
