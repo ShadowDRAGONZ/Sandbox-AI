@@ -19,6 +19,8 @@ import {
   githubRevertCommit,
   githubCreatePullRequest,
   githubListPullRequests,
+  githubReadFile,
+  githubUploadFiles,
 } from "../sandbox/github-client";
 import {
   cfPagesManage,
@@ -27,6 +29,8 @@ import {
   cfWorkerManage,
   cfD1Manage,
   cfDeleteResource,
+  cfPagesUploadFiles,
+  cfWorkerUploadCode,
 } from "../sandbox/cloudflare-client";
 import { redactSecrets } from "../utils/security";
 
@@ -191,6 +195,61 @@ const CfDeleteResourceSchema = z.object({
   resource_type: z.enum(["worker", "pages", "d1"]),
   name_or_id: z.string().min(1),
   confirm: z.boolean(),
+});
+
+const GitHubReadFileSchema = z.object({
+  path: z.string().min(1),
+  branch: z.string().optional(),
+  repo: z.string().optional(),
+});
+
+const GitHubUploadFilesSchema = z.object({
+  files: z
+    .array(
+      z.object({
+        path: z.string().min(1),
+        content: z.string(),
+        encoding: z.enum(["utf-8", "base64"]).default("utf-8"),
+      })
+    )
+    .min(1)
+    .max(50),
+  message: z.string().min(1),
+  branch: z.string().default("main"),
+  repo: z.string().optional(),
+});
+
+const CfPagesUploadFilesSchema = z.object({
+  project_name: z.string().min(1),
+  files: z
+    .array(
+      z.object({
+        path: z.string().min(1),
+        content: z.string(),
+        encoding: z.enum(["utf-8", "base64"]).default("utf-8"),
+        content_type: z.string().optional(),
+      })
+    )
+    .min(1)
+    .max(100),
+  branch: z.string().default("main"),
+});
+
+const CfWorkerUploadCodeSchema = z.object({
+  worker_name: z.string().min(1),
+  code: z.string().min(1),
+  compatibility_date: z.string().optional(),
+  compatibility_flags: z.array(z.string()).optional(),
+  vars: z.record(z.string()).optional(),
+  d1_bindings: z
+    .array(
+      z.object({
+        binding: z.string().min(1),
+        database_id: z.string().min(1),
+      })
+    )
+    .optional(),
+  enable_subdomain: z.boolean().default(true),
 });
 
 export function listMcpTools() {
@@ -567,6 +626,103 @@ export function listMcpTools() {
       },
     },
     {
+      name: "github_upload_files",
+      description:
+        "Upload one or multiple files (UTF-8 text or Base64 binary) directly to GitHub in a single atomic commit via REST API without cloning or booting E2B.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          files: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                path: { type: "string", description: "Relative file path in repo (e.g., 'index.html' or 'src/app.js')" },
+                content: { type: "string", description: "File content (UTF-8 string or Base64)" },
+                encoding: { type: "string", enum: ["utf-8", "base64"], default: "utf-8" },
+              },
+              required: ["path", "content"],
+            },
+            description: "List of files to upload (1-50 files)",
+          },
+          message: { type: "string", description: "Commit message" },
+          branch: { type: "string", default: "main", description: "Target branch (creates from main if missing)" },
+          repo: { type: "string", description: "Repository 'owner/repo' (defaults to GITHUB_REPO)" },
+        },
+        required: ["files", "message"],
+      },
+    },
+    {
+      name: "github_read_file",
+      description:
+        "Read a single file directly from GitHub via REST API without cloning the repository.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative file path in repo (e.g., 'README.md')" },
+          branch: { type: "string", description: "Optional branch or commit ref" },
+          repo: { type: "string", description: "Repository 'owner/repo' (defaults to GITHUB_REPO)" },
+        },
+        required: ["path"],
+      },
+    },
+    {
+      name: "cf_pages_upload_files",
+      description:
+        "Upload static website files (HTML, CSS, JS, JSON, images in UTF-8 or Base64) directly to Cloudflare Pages via Direct Upload REST API without booting E2B or running Wrangler.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project_name: { type: "string", description: "Cloudflare Pages project name (auto-created if missing)" },
+          files: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                path: { type: "string", description: "Site path (e.g., 'index.html', 'assets/app.js', '_headers')" },
+                content: { type: "string", description: "File content (UTF-8 text or Base64)" },
+                encoding: { type: "string", enum: ["utf-8", "base64"], default: "utf-8" },
+                content_type: { type: "string", description: "Optional explicit MIME type" },
+              },
+              required: ["path", "content"],
+            },
+            description: "List of static files to deploy (1-100 files)",
+          },
+          branch: { type: "string", default: "main", description: "Deployment branch ('main' for production, other for preview URL)" },
+        },
+        required: ["project_name", "files"],
+      },
+    },
+    {
+      name: "cf_worker_upload_code",
+      description:
+        "Upload and deploy an ES Module Cloudflare Worker directly via REST API without booting E2B or running Wrangler (modifying 'gemini-cloud-sandbox' is blocked).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          worker_name: { type: "string", description: "Target Worker script name (lowercase alphanumeric + hyphens)" },
+          code: { type: "string", description: "ES Module JavaScript source code (export default { async fetch(req, env) { ... } })" },
+          compatibility_date: { type: "string", default: "2024-10-01", description: "Cloudflare Workers compatibility date" },
+          compatibility_flags: { type: "array", items: { type: "string" }, description: "Optional compatibility flags (e.g., ['nodejs_compat'])" },
+          vars: { type: "object", additionalProperties: { type: "string" }, description: "Optional plaintext env vars" },
+          d1_bindings: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                binding: { type: "string" },
+                database_id: { type: "string" },
+              },
+              required: ["binding", "database_id"],
+            },
+            description: "Optional D1 database bindings",
+          },
+          enable_subdomain: { type: "boolean", default: true, description: "Enable *.workers.dev route automatically" },
+        },
+        required: ["worker_name", "code"],
+      },
+    },
+    {
       name: "cf_delete_resource",
       description:
         "Delete a temporary Cloudflare Worker, Pages project, or D1 database (requires confirm: true; deleting 'gemini-cloud-sandbox' is blocked).",
@@ -628,6 +784,30 @@ export async function executeMcpTool(
     if (toolName === "cf_d1_manage") {
       const params = CfD1ManageSchema.parse(rawArgs);
       const res = await cfD1Manage(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "github_upload_files") {
+      const params = GitHubUploadFilesSchema.parse(rawArgs);
+      const res = await githubUploadFiles(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "github_read_file") {
+      const params = GitHubReadFileSchema.parse(rawArgs);
+      const res = await githubReadFile(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "cf_pages_upload_files") {
+      const params = CfPagesUploadFilesSchema.parse(rawArgs);
+      const res = await cfPagesUploadFiles(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "cf_worker_upload_code") {
+      const params = CfWorkerUploadCodeSchema.parse(rawArgs);
+      const res = await cfWorkerUploadCode(env, params);
       return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
     }
 

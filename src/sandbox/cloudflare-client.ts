@@ -94,7 +94,7 @@ async function cfApiRequest<T>(
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${apiToken}`,
-    "User-Agent": "gemini-cloud-sandbox-mcp/2.2.0",
+    "User-Agent": "gemini-cloud-sandbox-mcp/2.3.0",
   };
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -469,4 +469,335 @@ export async function cfDeleteResource(
   }
   await cfApiRequest(env, "DELETE", `/d1/database/${target}`);
   return { status: "deleted", resource_type: "d1", target };
+}
+const MIME_MAP: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  js: "application/javascript; charset=utf-8",
+  mjs: "application/javascript; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  ico: "image/x-icon",
+  txt: "text/plain; charset=utf-8",
+  xml: "application/xml; charset=utf-8",
+  wasm: "application/wasm",
+  woff2: "font/woff2",
+  woff: "font/woff",
+  ttf: "font/ttf",
+  mp3: "audio/mpeg",
+  mp4: "video/mp4",
+  pdf: "application/pdf",
+};
+
+const SPECIAL_PAGES_FILES = new Set(["_headers", "_redirects", "_routes.json"]);
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function computePagesAssetHash(base64Value: string, ext: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(base64Value + ext)
+  );
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return hex.slice(0, 32);
+}
+
+function normalizePagesFilePath(filePath: string): { manifestKey: string; baseName: string; ext: string } {
+  const cleaned = filePath.trim().replace(/^\/+/, "");
+  if (!cleaned || cleaned.includes("..") || cleaned.includes("\\") || /[\x00-\x1f\x7f]/.test(cleaned)) {
+    throw new Error(`Invalid Pages file path: "${filePath}"`);
+  }
+  const baseName = cleaned.split("/").pop() || cleaned;
+  const dotIdx = baseName.lastIndexOf(".");
+  const ext = dotIdx > 0 ? baseName.slice(dotIdx + 1).toLowerCase() : "";
+  return {
+    manifestKey: `/${cleaned}`,
+    baseName,
+    ext,
+  };
+}
+
+export async function cfPagesUploadFiles(
+  env: Env,
+  options: {
+    project_name: string;
+    files: Array<{
+      path: string;
+      content: string;
+      encoding?: "utf-8" | "base64";
+      content_type?: string;
+    }>;
+    branch?: string;
+  }
+): Promise<Record<string, unknown>> {
+  if (!options.files || options.files.length === 0) {
+    throw new Error("'files' must contain at least one file to deploy.");
+  }
+  if (options.files.length > 100) {
+    throw new Error("Maximum 100 files per cf_pages_upload_files call.");
+  }
+
+  const { apiToken, accountId } = requireCloudflareCreds(env);
+  const projectName = validateResourceName(options.project_name, "project_name");
+  const branch = (options.branch || "main").trim();
+
+  // 1. Ensure Pages project exists
+  try {
+    await cfApiRequest(env, "GET", `/pages/projects/${projectName}`);
+  } catch {
+    await cfApiRequest(env, "POST", "/pages/projects", {
+      name: projectName,
+      production_branch: "main",
+    });
+  }
+
+  // 2. Mint short-lived Direct Upload JWT
+  const tokenRes = await cfApiRequest<{ jwt: string }>(
+    env,
+    "GET",
+    `/pages/projects/${projectName}/upload-token`
+  );
+  const uploadJwt = tokenRes.jwt;
+
+  // 3. Prepare manifest + asset payloads + special Pages config files
+  const manifest: Record<string, string> = {};
+  const uploadBatch: Array<{
+    key: string;
+    value: string;
+    metadata: { contentType: string };
+    base64: boolean;
+  }> = [];
+  const specialFiles: Array<{ name: string; content: string }> = [];
+
+  for (const file of options.files) {
+    const { manifestKey, baseName, ext } = normalizePagesFilePath(file.path);
+
+    if (SPECIAL_PAGES_FILES.has(manifestKey.slice(1))) {
+      specialFiles.push({ name: baseName, content: file.content });
+      continue;
+    }
+
+    const base64Val =
+      file.encoding === "base64"
+        ? file.content.replace(/\s+/g, "")
+        : utf8ToBase64(file.content);
+
+    const hash32 = await computePagesAssetHash(base64Val, ext);
+    const contentType = file.content_type || MIME_MAP[ext] || "application/octet-stream";
+
+    manifest[manifestKey] = hash32;
+    uploadBatch.push({
+      key: hash32,
+      value: base64Val,
+      metadata: { contentType },
+      base64: true,
+    });
+  }
+
+  // 4. Upload asset payloads via Pages Assets API
+  if (uploadBatch.length > 0) {
+    const uploadResp = await fetch(`${CF_API_BASE}/pages/assets/upload`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${uploadJwt}`,
+        "Content-Type": "application/json",
+        "User-Agent": "gemini-cloud-sandbox-mcp/2.3.0",
+      },
+      body: JSON.stringify(uploadBatch),
+    });
+    const uploadJson = (await uploadResp.json()) as {
+      success?: boolean;
+      errors?: Array<{ code?: number; message?: string }>;
+    };
+    if (!uploadResp.ok || uploadJson.success === false) {
+      const msg = (uploadJson.errors || []).map((e) => `[${e.code}] ${e.message}`).join("; ");
+      throw new Error(`Pages asset upload failed (HTTP ${uploadResp.status}): ${redactSecrets(msg, env)}`);
+    }
+
+    // Register uploaded hashes
+    const upsertResp = await fetch(`${CF_API_BASE}/pages/assets/upsert-hashes`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${uploadJwt}`,
+        "Content-Type": "application/json",
+        "User-Agent": "gemini-cloud-sandbox-mcp/2.3.0",
+      },
+      body: JSON.stringify({ hashes: uploadBatch.map((item) => item.key) }),
+    });
+    if (!upsertResp.ok) {
+      const errText = await upsertResp.text();
+      throw new Error(`Pages upsert-hashes failed (HTTP ${upsertResp.status}): ${redactSecrets(errText.slice(0, 300), env)}`);
+    }
+  }
+
+  // 5. Finalize deployment with multipart FormData (manifest MUST be a plain string field)
+  const form = new FormData();
+  form.append("manifest", JSON.stringify(manifest));
+  form.append("branch", branch);
+  for (const sf of specialFiles) {
+    form.append(sf.name, new Blob([sf.content], { type: "text/plain" }), sf.name);
+  }
+
+  const deployResp = await fetch(
+    `${CF_API_BASE}/accounts/${accountId}/pages/projects/${projectName}/deployments`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        "User-Agent": "gemini-cloud-sandbox-mcp/2.3.0",
+      },
+      body: form,
+    }
+  );
+
+  const deployRaw = await deployResp.text();
+  let deployJson: {
+    success?: boolean;
+    result?: { id: string; url: string; environment: string };
+    errors?: Array<{ code?: number; message?: string }>;
+  };
+  try {
+    deployJson = JSON.parse(deployRaw);
+  } catch {
+    throw new Error(`Pages deployment returned non-JSON (HTTP ${deployResp.status}): ${redactSecrets(deployRaw.slice(0, 300), env)}`);
+  }
+
+  if (!deployResp.ok || deployJson.success === false || !deployJson.result) {
+    const msg = (deployJson.errors || []).map((e) => `[${e.code}] ${e.message}`).join("; ");
+    throw new Error(`Pages deployment creation failed (HTTP ${deployResp.status}): ${redactSecrets(msg || deployResp.statusText, env)}`);
+  }
+
+  return {
+    status: "deployed",
+    project_name: projectName,
+    branch,
+    environment: deployJson.result.environment,
+    deployment_id: deployJson.result.id,
+    deployment_url: deployJson.result.url,
+    production_url: `https://${projectName}.pages.dev`,
+    files_uploaded: Object.keys(manifest),
+  };
+}
+
+export async function cfWorkerUploadCode(
+  env: Env,
+  options: {
+    worker_name: string;
+    code: string;
+    compatibility_date?: string;
+    compatibility_flags?: string[];
+    vars?: Record<string, string>;
+    d1_bindings?: Array<{ binding: string; database_id: string }>;
+    enable_subdomain?: boolean;
+  }
+): Promise<Record<string, unknown>> {
+  const { apiToken, accountId } = requireCloudflareCreds(env);
+  const workerName = validateResourceName(options.worker_name, "worker_name");
+  assertNotProtectedWorker(workerName);
+
+  const bindings: Array<Record<string, unknown>> = [];
+  if (options.vars) {
+    for (const [name, text] of Object.entries(options.vars)) {
+      if (!SECRET_NAME_PATTERN.test(name)) {
+        throw new Error(`Invalid var binding name: "${name}"`);
+      }
+      bindings.push({ type: "plain_text", name, text });
+    }
+  }
+  if (options.d1_bindings) {
+    for (const db of options.d1_bindings) {
+      if (!SECRET_NAME_PATTERN.test(db.binding) || !UUID_PATTERN.test(db.database_id)) {
+        throw new Error(`Invalid D1 binding: ${JSON.stringify(db)}`);
+      }
+      bindings.push({ type: "d1", name: db.binding, id: db.database_id });
+    }
+  }
+
+  const metadata: Record<string, unknown> = {
+    main_module: "index.js",
+    compatibility_date: options.compatibility_date || "2024-10-01",
+    bindings,
+  };
+  if (options.compatibility_flags && options.compatibility_flags.length > 0) {
+    metadata.compatibility_flags = options.compatibility_flags;
+  }
+
+  const form = new FormData();
+  form.append(
+    "index.js",
+    new Blob([options.code], { type: "application/javascript+module" }),
+    "index.js"
+  );
+  form.append(
+    "metadata",
+    new Blob([JSON.stringify(metadata)], { type: "application/json" })
+  );
+
+  const uploadResp = await fetch(
+    `${CF_API_BASE}/accounts/${accountId}/workers/scripts/${workerName}`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        "User-Agent": "gemini-cloud-sandbox-mcp/2.3.0",
+      },
+      body: form,
+    }
+  );
+
+  const uploadRaw = await uploadResp.text();
+  let uploadJson: {
+    success?: boolean;
+    result?: { id: string; etag?: string };
+    errors?: Array<{ code?: number; message?: string }>;
+  };
+  try {
+    uploadJson = JSON.parse(uploadRaw);
+  } catch {
+    throw new Error(`Worker upload returned non-JSON (HTTP ${uploadResp.status}): ${redactSecrets(uploadRaw.slice(0, 300), env)}`);
+  }
+
+  if (!uploadResp.ok || uploadJson.success === false) {
+    const msg = (uploadJson.errors || []).map((e) => `[${e.code}] ${e.message}`).join("; ");
+    throw new Error(`Worker upload failed (HTTP ${uploadResp.status}): ${redactSecrets(msg || uploadResp.statusText, env)}`);
+  }
+
+  let workerUrl: string | null = null;
+  if (options.enable_subdomain !== false) {
+    try {
+      await cfApiRequest(env, "POST", `/workers/scripts/${workerName}/subdomain`, {
+        enabled: true,
+      });
+      const sub = await cfApiRequest<{ subdomain?: string }>(env, "GET", "/workers/subdomain");
+      if (sub?.subdomain) {
+        workerUrl = `https://${workerName}.${sub.subdomain}.workers.dev`;
+      }
+    } catch {
+      // Non-fatal if account subdomain is not yet registered
+    }
+  }
+
+  return {
+    status: "uploaded",
+    worker_name: workerName,
+    worker_url: workerUrl,
+    compatibility_date: metadata.compatibility_date,
+    bindings_count: bindings.length,
+  };
 }

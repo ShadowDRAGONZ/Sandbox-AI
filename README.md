@@ -32,3 +32,10 @@ Vào Worker `gemini-cloud-sandbox` trên Cloudflare -> Tab **Settings** -> **Var
 - Không lưu token GitHub hay Cloudflare xuống ổ cứng sandbox; chỉ truyền tạm qua biến môi trường hoặc header trong phiên chạy lệnh.
 - Chặn cứng ghi đè/xóa chính Worker `gemini-cloud-sandbox`, kiểm tra regex tên tài nguyên, chặn path traversal (`..`) và giới hạn payload POST tối đa 2 MB.
 - Đầy đủ HTTP Security Headers (`HSTS`, `CSP`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`).
+
+## 4. Công cụ Upload Trực Tiếp Siêu Nhanh (Không cần bật E2B / Wrangler)
+
+- `github_upload_files` — Upload 1 hoặc nhiều file (UTF-8 / Base64) trực tiếp vào 1 commit trên GitHub qua REST API.
+- `github_read_file` — Đọc nhanh nội dung 1 file trên GitHub qua REST API.
+- `cf_pages_upload_files` — Upload trực tiếp bộ file web tĩnh lên Cloudflare Pages qua Direct Upload API và trả ngay link `*.pages.dev`.
+- `cf_worker_upload_code` — Upload thẳng mã nguồn ES Module JavaScript lên Cloudflare Workers API (tự bật `*.workers.dev`, chặn ghi đè `gemini-cloud-sandbox`).

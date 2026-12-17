@@ -186,7 +186,7 @@ async function runSanitizedCommand(
 
 async function githubApiRequest<T>(
   env: Env,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT" | "PATCH",
   apiPath: string,
   body?: Record<string, unknown>
 ): Promise<T> {
@@ -195,7 +195,7 @@ async function githubApiRequest<T>(
     Authorization: `Bearer ${token}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "gemini-cloud-sandbox-mcp/2.1.0",
+    "User-Agent": "gemini-cloud-sandbox-mcp/2.3.0",
   };
   if (body) {
     headers["Content-Type"] = "application/json";
@@ -735,5 +735,258 @@ export async function githubListPullRequests(
       updated_at: pr.updated_at,
       url: pr.html_url,
     })),
+  };
+}
+function validateRepoFilePath(filePath: string): string {
+  const cleaned = filePath.trim().replace(/^\/+/, "");
+  if (
+    !cleaned ||
+    cleaned.includes("..") ||
+    cleaned.startsWith(".git/") ||
+    cleaned === ".git" ||
+    cleaned.includes("\\") ||
+    /[\x00-\x1f\x7f]/.test(cleaned)
+  ) {
+    throw new Error(`Invalid repository file path: "${filePath}"`);
+  }
+  return cleaned;
+}
+
+function encodeUtf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function decodeBase64ToUtf8(b64: string): string {
+  const clean = b64.replace(/\s+/g, "");
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
+export async function githubReadFile(
+  env: Env,
+  options: {
+    path: string;
+    branch?: string;
+    repo?: string;
+  }
+): Promise<Record<string, unknown>> {
+  const parsed = await resolveTargetRepo(env, options.repo);
+  const filePath = validateRepoFilePath(options.path);
+  const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
+  const refQuery = options.branch ? `?ref=${encodeURIComponent(validateBranchName(options.branch))}` : "";
+
+  const data = await githubApiRequest<{
+    type: string;
+    name: string;
+    path: string;
+    sha: string;
+    size: number;
+    encoding?: string;
+    content?: string;
+    html_url?: string;
+  }>(env, "GET", `/repos/${parsed.owner}/${parsed.name}/contents/${encodedPath}${refQuery}`);
+
+  if (data.type !== "file") {
+    throw new Error(`Path "${filePath}" is a ${data.type}, not a file.`);
+  }
+
+  const decoded =
+    data.encoding === "base64" && typeof data.content === "string"
+      ? decodeBase64ToUtf8(data.content)
+      : data.content || "";
+
+  return {
+    repo: parsed.fullName,
+    path: data.path,
+    sha: data.sha,
+    size: data.size,
+    url: data.html_url || null,
+    content: decoded,
+  };
+}
+
+export async function githubUploadFiles(
+  env: Env,
+  options: {
+    files: Array<{
+      path: string;
+      content: string;
+      encoding?: "utf-8" | "base64";
+    }>;
+    message: string;
+    branch?: string;
+    repo?: string;
+  }
+): Promise<Record<string, unknown>> {
+  if (!options.files || options.files.length === 0) {
+    throw new Error("'files' must contain at least one file to upload.");
+  }
+  if (options.files.length > 50) {
+    throw new Error("Maximum 50 files per github_upload_files call.");
+  }
+
+  const parsed = await resolveTargetRepo(env, options.repo);
+  const branch = validateBranchName(options.branch || "main");
+  const commitMessage = options.message.trim();
+  if (!commitMessage) {
+    throw new Error("Commit message cannot be empty.");
+  }
+
+  const authorName = env.GITHUB_AUTHOR_NAME?.trim() || "Gemini Cloud Sandbox";
+  const authorEmail =
+    env.GITHUB_AUTHOR_EMAIL?.trim() || "gemini-cloud-sandbox-bot@users.noreply.github.com";
+
+  const normalizedFiles = options.files.map((f) => ({
+    path: validateRepoFilePath(f.path),
+    content: f.content,
+    encoding: (f.encoding || "utf-8") as "utf-8" | "base64",
+  }));
+
+  // Check if target branch exists
+  let headCommitSha: string | null = null;
+  let createNewBranchRef = false;
+  try {
+    const refData = await githubApiRequest<{ object: { sha: string } }>(
+      env,
+      "GET",
+      `/repos/${parsed.owner}/${parsed.name}/git/ref/heads/${encodeURIComponent(branch)}`
+    );
+    headCommitSha = refData.object.sha;
+  } catch {
+    // Branch does not exist; check if 'main' exists so we can branch off it
+    if (branch !== "main") {
+      try {
+        const mainRef = await githubApiRequest<{ object: { sha: string } }>(
+          env,
+          "GET",
+          `/repos/${parsed.owner}/${parsed.name}/git/ref/heads/main`
+        );
+        headCommitSha = mainRef.object.sha;
+        createNewBranchRef = true;
+      } catch {
+        headCommitSha = null;
+      }
+    }
+  }
+
+  // Empty repository fallback: use Contents API sequentially to initialize the repo
+  if (!headCommitSha) {
+    let lastSha = "";
+    for (const file of normalizedFiles) {
+      const encodedPath = file.path.split("/").map(encodeURIComponent).join("/");
+      const contentB64 =
+        file.encoding === "base64"
+          ? file.content.replace(/\s+/g, "")
+          : encodeUtf8ToBase64(file.content);
+
+      const res = await githubApiRequest<{ commit: { sha: string } }>(
+        env,
+        "PUT",
+        `/repos/${parsed.owner}/${parsed.name}/contents/${encodedPath}`,
+        {
+          message: commitMessage,
+          content: contentB64,
+          branch,
+          committer: { name: authorName, email: authorEmail },
+          author: { name: authorName, email: authorEmail },
+        }
+      );
+      lastSha = res.commit.sha;
+    }
+
+    return {
+      status: "uploaded_to_empty_repo",
+      repo: parsed.fullName,
+      branch,
+      commit_sha: lastSha.slice(0, 7),
+      files_uploaded: normalizedFiles.map((f) => f.path),
+      url: `https://github.com/${parsed.fullName}/tree/${branch}`,
+    };
+  }
+
+  // Atomic multi-file commit via Git Data API (single commit for all files)
+  const baseCommit = await githubApiRequest<{ tree: { sha: string } }>(
+    env,
+    "GET",
+    `/repos/${parsed.owner}/${parsed.name}/git/commits/${headCommitSha}`
+  );
+
+  const treeEntries = await Promise.all(
+    normalizedFiles.map(async (file) => {
+      const blob = await githubApiRequest<{ sha: string }>(
+        env,
+        "POST",
+        `/repos/${parsed.owner}/${parsed.name}/git/blobs`,
+        {
+          content: file.encoding === "base64" ? file.content.replace(/\s+/g, "") : file.content,
+          encoding: file.encoding,
+        }
+      );
+      return {
+        path: file.path,
+        mode: "100644",
+        type: "blob",
+        sha: blob.sha,
+      };
+    })
+  );
+
+  const newTree = await githubApiRequest<{ sha: string }>(
+    env,
+    "POST",
+    `/repos/${parsed.owner}/${parsed.name}/git/trees`,
+    {
+      base_tree: baseCommit.tree.sha,
+      tree: treeEntries,
+    }
+  );
+
+  const newCommit = await githubApiRequest<{ sha: string; html_url?: string }>(
+    env,
+    "POST",
+    `/repos/${parsed.owner}/${parsed.name}/git/commits`,
+    {
+      message: commitMessage,
+      tree: newTree.sha,
+      parents: [headCommitSha],
+      author: { name: authorName, email: authorEmail },
+    }
+  );
+
+  if (createNewBranchRef) {
+    await githubApiRequest(env, "POST", `/repos/${parsed.owner}/${parsed.name}/git/refs`, {
+      ref: `refs/heads/${branch}`,
+      sha: newCommit.sha,
+    });
+  } else {
+    // force: false strictly prevents overwriting history
+    await githubApiRequest(
+      env,
+      "PATCH",
+      `/repos/${parsed.owner}/${parsed.name}/git/refs/heads/${encodeURIComponent(branch)}`,
+      {
+        sha: newCommit.sha,
+        force: false,
+      }
+    );
+  }
+
+  return {
+    status: "uploaded_and_committed",
+    repo: parsed.fullName,
+    branch,
+    commit_sha: newCommit.sha.slice(0, 7),
+    files_uploaded: normalizedFiles.map((f) => f.path),
+    url: `https://github.com/${parsed.fullName}/commit/${newCommit.sha}`,
   };
 }
