@@ -21,6 +21,7 @@ import {
   githubListPullRequests,
   githubReadFile,
   githubUploadFiles,
+  githubUploadScreenshot,
 } from "../sandbox/github-client";
 import {
   cfPagesManage,
@@ -59,9 +60,27 @@ const StartPreviewServerSchema = z.object({
 });
 
 const CapturePageScreenshotSchema = z.object({
-  url: z.string().url().describe("Target URL to capture (e.g., 'http://localhost:3000')"),
+  url: z.string().url().describe("Target HTTP/HTTPS URL to capture (e.g., 'http://localhost:3000')"),
   full_page: z.boolean().default(true).describe("Capture full scrollable page"),
   device_preset: z.enum(["desktop", "mobile", "tablet"]).default("desktop").describe("Viewport preset"),
+  upload_to_github: z
+    .boolean()
+    .default(true)
+    .describe(
+      "PUBLIC REPO WARNING: Uploads PNG to a dedicated branch ('screenshots') on a PUBLIC GitHub repo and returns raw_url. Set false for sensitive/private/authenticated pages."
+    ),
+  branch: z
+    .string()
+    .default("screenshots")
+    .describe("Dedicated GitHub branch for screenshots (default: 'screenshots', isolated orphan branch)"),
+  filename: z
+    .string()
+    .optional()
+    .describe("Optional safe PNG filename (auto-generated with timestamp if omitted)"),
+  repo: z
+    .string()
+    .optional()
+    .describe("Optional GitHub repo 'owner/repo' (defaults to GITHUB_REPO)"),
 });
 
 const CaptureConsoleLogsSchema = z.object({
@@ -327,13 +346,32 @@ export function listMcpTools() {
     {
       name: "capture_page_screenshot",
       description:
-        "Control Chromium to visit a URL and capture a real PNG screenshot. Returns the image so you can visually inspect layout, colors, and UI completeness.",
+        "Control Chromium to visit an HTTP/HTTPS URL and capture a real PNG screenshot. [SECURITY WARNING - PUBLIC REPOSITORY]: By default (upload_to_github=true), the captured PNG is pushed to a dedicated branch ('screenshots') in a PUBLIC GitHub repository and becomes publicly viewable via raw_url. NEVER capture or upload authenticated dashboards, admin panels, secrets, API keys, tokens, cookies, or PII with upload_to_github=true; set upload_to_github=false for any sensitive or private page.",
       inputSchema: {
         type: "object",
         properties: {
-          url: { type: "string", description: "Target URL, e.g., http://localhost:3000" },
+          url: { type: "string", description: "Target HTTP/HTTPS URL, e.g., http://localhost:3000" },
           full_page: { type: "boolean", default: true },
           device_preset: { type: "string", enum: ["desktop", "mobile", "tablet"], default: "desktop" },
+          upload_to_github: {
+            type: "boolean",
+            default: true,
+            description:
+              "PUBLIC REPO WARNING: Uploads PNG to the PUBLIC GitHub repository branch ('screenshots') and returns a direct raw_url. Set to false for private/sensitive pages.",
+          },
+          branch: {
+            type: "string",
+            default: "screenshots",
+            description: "Dedicated GitHub branch for screenshots (default: 'screenshots', separate from main)",
+          },
+          filename: {
+            type: "string",
+            description: "Optional safe PNG filename (auto-generated with date/timestamp if omitted)",
+          },
+          repo: {
+            type: "string",
+            description: "Optional GitHub repo 'owner/repo' (defaults to GITHUB_REPO)",
+          },
         },
         required: ["url"],
       },
@@ -933,16 +971,86 @@ export async function executeMcpTool(
 
       case "capture_page_screenshot": {
         const params = CapturePageScreenshotSchema.parse(rawArgs);
-        const base64Png = await captureWebpageScreenshot(sandbox, params);
-        return {
-          content: [
+        const captured = await captureWebpageScreenshot(sandbox, {
+          url: params.url,
+          full_page: params.full_page,
+          device_preset: params.device_preset,
+          upload_to_github: params.upload_to_github,
+        });
+
+        if (params.upload_to_github) {
+          const uploaded = await githubUploadScreenshot(env, {
+            base64_png: captured.base64_png,
+            host_slug: captured.host_slug,
+            safe_url: captured.safe_url,
+            device_preset: params.device_preset,
+            branch: params.branch,
+            filename: params.filename,
+            repo: params.repo,
+          });
+
+          return scrubToolResult(
             {
-              type: "image",
-              mimeType: "image/png",
-              data: base64Png,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify(
+                    {
+                      status: "captured_and_uploaded",
+                      raw_url: uploaded.raw_url,
+                      branch_raw_url: uploaded.branch_raw_url,
+                      github_url: uploaded.github_url,
+                      commit_url: uploaded.commit_url,
+                      repo: uploaded.repo,
+                      branch: uploaded.branch,
+                      path: uploaded.path,
+                      commit_sha: uploaded.commit_sha,
+                      page_url: captured.safe_url,
+                      page_title: captured.title,
+                      device_preset: params.device_preset,
+                      full_page: params.full_page,
+                      size_bytes: captured.size_bytes,
+                      security_warning: uploaded.security_warning,
+                    },
+                    null,
+                    2
+                  ),
+                },
+              ],
             },
-          ],
-        };
+            env
+          );
+        }
+
+        return scrubToolResult(
+          {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    status: "captured_local_only",
+                    page_url: captured.safe_url,
+                    page_title: captured.title,
+                    device_preset: params.device_preset,
+                    full_page: params.full_page,
+                    size_bytes: captured.size_bytes,
+                    security_note:
+                      "Skipped public GitHub upload because upload_to_github=false.",
+                  },
+                  null,
+                  2
+                ),
+              },
+              {
+                type: "image",
+                mimeType: "image/png",
+                data: captured.base64_png,
+              },
+            ],
+          },
+          env
+        );
       }
 
       case "capture_console_logs": {

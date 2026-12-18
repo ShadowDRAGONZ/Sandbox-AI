@@ -195,7 +195,7 @@ async function githubApiRequest<T>(
     Authorization: `Bearer ${token}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "gemini-cloud-sandbox-mcp/2.3.0",
+    "User-Agent": "gemini-cloud-sandbox-mcp/2.4.0",
   };
   if (body) {
     headers["Content-Type"] = "application/json";
@@ -769,7 +769,7 @@ function decodeBase64ToUtf8(b64: string): string {
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  return new TextDecoder("utf-8").decode(bytes);
 }
 
 export async function githubReadFile(
@@ -826,6 +826,7 @@ export async function githubUploadFiles(
     message: string;
     branch?: string;
     repo?: string;
+    orphan_if_new?: boolean;
   }
 ): Promise<Record<string, unknown>> {
   if (!options.files || options.files.length === 0) {
@@ -855,6 +856,7 @@ export async function githubUploadFiles(
   // Check if target branch exists
   let headCommitSha: string | null = null;
   let createNewBranchRef = false;
+  let createOrphanBranch = false;
   try {
     const refData = await githubApiRequest<{ object: { sha: string } }>(
       env,
@@ -863,8 +865,12 @@ export async function githubUploadFiles(
     );
     headCommitSha = refData.object.sha;
   } catch {
-    // Branch does not exist; check if 'main' exists so we can branch off it
-    if (branch !== "main") {
+    if (options.orphan_if_new && branch !== "main") {
+      // Create an isolated orphan branch containing only uploaded files (keeps main clean)
+      createNewBranchRef = true;
+      createOrphanBranch = true;
+    } else if (branch !== "main") {
+      // Branch does not exist; check if 'main' exists so we can branch off it
       try {
         const mainRef = await githubApiRequest<{ object: { sha: string } }>(
           env,
@@ -880,7 +886,7 @@ export async function githubUploadFiles(
   }
 
   // Empty repository fallback: use Contents API sequentially to initialize the repo
-  if (!headCommitSha) {
+  if (!headCommitSha && !createOrphanBranch) {
     let lastSha = "";
     for (const file of normalizedFiles) {
       const encodedPath = file.path.split("/").map(encodeURIComponent).join("/");
@@ -909,17 +915,22 @@ export async function githubUploadFiles(
       repo: parsed.fullName,
       branch,
       commit_sha: lastSha.slice(0, 7),
+      full_commit_sha: lastSha,
       files_uploaded: normalizedFiles.map((f) => f.path),
       url: `https://github.com/${parsed.fullName}/tree/${branch}`,
     };
   }
 
   // Atomic multi-file commit via Git Data API (single commit for all files)
-  const baseCommit = await githubApiRequest<{ tree: { sha: string } }>(
-    env,
-    "GET",
-    `/repos/${parsed.owner}/${parsed.name}/git/commits/${headCommitSha}`
-  );
+  let baseTreeSha: string | undefined;
+  if (headCommitSha) {
+    const baseCommit = await githubApiRequest<{ tree: { sha: string } }>(
+      env,
+      "GET",
+      `/repos/${parsed.owner}/${parsed.name}/git/commits/${headCommitSha}`
+    );
+    baseTreeSha = baseCommit.tree.sha;
+  }
 
   const treeEntries = await Promise.all(
     normalizedFiles.map(async (file) => {
@@ -941,14 +952,16 @@ export async function githubUploadFiles(
     })
   );
 
+  const treePayload: Record<string, unknown> = { tree: treeEntries };
+  if (baseTreeSha) {
+    treePayload.base_tree = baseTreeSha;
+  }
+
   const newTree = await githubApiRequest<{ sha: string }>(
     env,
     "POST",
     `/repos/${parsed.owner}/${parsed.name}/git/trees`,
-    {
-      base_tree: baseCommit.tree.sha,
-      tree: treeEntries,
-    }
+    treePayload
   );
 
   const newCommit = await githubApiRequest<{ sha: string; html_url?: string }>(
@@ -958,7 +971,7 @@ export async function githubUploadFiles(
     {
       message: commitMessage,
       tree: newTree.sha,
-      parents: [headCommitSha],
+      parents: headCommitSha ? [headCommitSha] : [],
       author: { name: authorName, email: authorEmail },
     }
   );
@@ -986,7 +999,93 @@ export async function githubUploadFiles(
     repo: parsed.fullName,
     branch,
     commit_sha: newCommit.sha.slice(0, 7),
+    full_commit_sha: newCommit.sha,
     files_uploaded: normalizedFiles.map((f) => f.path),
     url: `https://github.com/${parsed.fullName}/commit/${newCommit.sha}`,
+  };
+}
+
+function sanitizeScreenshotFilename(rawName?: string, hostSlug = "page"): string {
+  const now = new Date();
+  const dateDir = now.toISOString().slice(0, 10); // YYYY-MM-DD
+  const timePart = now.toISOString().slice(11, 19).replace(/:/g, ""); // HHMMSS
+  const randBytes = new Uint8Array(3);
+  crypto.getRandomValues(randBytes);
+  const randHex = Array.from(randBytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+
+  if (rawName && rawName.trim()) {
+    const base = rawName
+      .trim()
+      .replace(/^.*[/\\]/, "")
+      .replace(/[^A-Za-z0-9._-]/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80);
+    if (!base) {
+      throw new Error(`Invalid screenshot filename: "${rawName}"`);
+    }
+    const withExt = base.toLowerCase().endsWith(".png") ? base : `${base}.png`;
+    return `screenshots/${dateDir}/${withExt}`;
+  }
+
+  return `screenshots/${dateDir}/${hostSlug}-${timePart}-${randHex}.png`;
+}
+
+export async function githubUploadScreenshot(
+  env: Env,
+  options: {
+    base64_png: string;
+    host_slug: string;
+    safe_url: string;
+    device_preset: string;
+    branch?: string;
+    filename?: string;
+    repo?: string;
+  }
+): Promise<{
+  repo: string;
+  branch: string;
+  path: string;
+  commit_sha: string;
+  raw_url: string;
+  branch_raw_url: string;
+  github_url: string;
+  commit_url: string;
+  security_warning: string;
+}> {
+  const parsed = await resolveTargetRepo(env, options.repo);
+  const branch = validateBranchName(options.branch || "screenshots");
+  const repoPath = sanitizeScreenshotFilename(options.filename, options.host_slug);
+
+  const uploadRes = await githubUploadFiles(env, {
+    files: [
+      {
+        path: repoPath,
+        content: options.base64_png,
+        encoding: "base64",
+      },
+    ],
+    message: `chore(screenshot): capture ${options.host_slug} (${options.device_preset})`,
+    branch,
+    repo: parsed.fullName,
+    orphan_if_new: true,
+  });
+
+  const fullSha = String(uploadRes.full_commit_sha || uploadRes.commit_sha || branch);
+  const shortSha = String(uploadRes.commit_sha || fullSha.slice(0, 7));
+  const encodedPath = repoPath.split("/").map(encodeURIComponent).join("/");
+  const encodedBranch = encodeURIComponent(branch);
+
+  return {
+    repo: parsed.fullName,
+    branch,
+    path: repoPath,
+    commit_sha: shortSha,
+    raw_url: `https://raw.githubusercontent.com/${parsed.owner}/${parsed.name}/${fullSha}/${encodedPath}`,
+    branch_raw_url: `https://raw.githubusercontent.com/${parsed.owner}/${parsed.name}/${encodedBranch}/${encodedPath}`,
+    github_url: `https://github.com/${parsed.owner}/${parsed.name}/blob/${encodedBranch}/${encodedPath}`,
+    commit_url: String(uploadRes.url || `https://github.com/${parsed.fullName}/commit/${fullSha}`),
+    security_warning: `PUBLIC_REPO_UPLOAD: Uploaded to PUBLIC GitHub repository "${parsed.fullName}" (branch "${branch}"). Anyone on the internet can view this image. Never use upload_to_github=true for pages containing secrets, tokens, cookies, admin dashboards, or private/PII data.`,
   };
 }

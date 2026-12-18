@@ -395,12 +395,133 @@ async function callDaemon<T>(
   return parsed.data as T;
 }
 
+const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024; // 10 MB cap
+const BLOCKED_METADATA_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata",
+  "100.100.100.200",
+  "fd00:ec2::254",
+  "[fd00:ec2::254]",
+]);
+const SENSITIVE_QUERY_KEY_PATTERN =
+  /^(token|access_token|id_token|refresh_token|api[_-]?key|key|secret|password|passwd|pwd|auth|authorization|jwt|session|session_id|sid|cookie|sig|signature|code)$/i;
+
+export interface ScreenshotCaptureResult {
+  base64_png: string;
+  url: string;
+  safe_url: string;
+  host_slug: string;
+  title: string;
+  size_bytes: number;
+}
+
+export function validateScreenshotTargetUrl(
+  rawUrl: string,
+  uploadToPublicRepo: boolean
+): { parsed: URL; safeUrl: string; hostSlug: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid target URL: "${rawUrl}"`);
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `Blocked URL protocol "${parsed.protocol}". Only http:// and https:// URLs are allowed for screenshots.`
+    );
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      "Blocked URL containing embedded credentials (username/password). Remove credentials from the URL before capturing."
+    );
+  }
+
+  const hostLower = parsed.hostname.toLowerCase();
+  if (BLOCKED_METADATA_HOSTS.has(hostLower) || hostLower.startsWith("169.254.")) {
+    throw new Error(`Blocked cloud metadata / link-local target host: "${parsed.hostname}" (SSRF protection).`);
+  }
+
+  if (uploadToPublicRepo) {
+    for (const key of parsed.searchParams.keys()) {
+      if (SENSITIVE_QUERY_KEY_PATTERN.test(key)) {
+        throw new Error(
+          `Blocked public GitHub screenshot upload: URL query parameter "${key}" looks sensitive. Set upload_to_github=false to capture without uploading to a public repository.`
+        );
+      }
+    }
+  }
+
+  const safeUrl = `${parsed.origin}${parsed.pathname}`;
+  const hostSlug =
+    hostLower
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "page";
+
+  return { parsed, safeUrl, hostSlug };
+}
+
 export async function captureWebpageScreenshot(
   sandbox: Sandbox,
-  options: { url: string; full_page: boolean; device_preset: "desktop" | "mobile" | "tablet" }
-): Promise<string> {
-  const data = await callDaemon<{ base64_png: string }>(sandbox, "/screenshot", options, 45_000);
-  return data.base64_png;
+  options: {
+    url: string;
+    full_page: boolean;
+    device_preset: "desktop" | "mobile" | "tablet";
+    upload_to_github?: boolean;
+  }
+): Promise<ScreenshotCaptureResult> {
+  const { safeUrl, hostSlug } = validateScreenshotTargetUrl(
+    options.url,
+    options.upload_to_github !== false
+  );
+
+  const data = await callDaemon<{ base64_png: string; url?: string; title?: string }>(
+    sandbox,
+    "/screenshot",
+    {
+      url: options.url,
+      full_page: options.full_page,
+      device_preset: options.device_preset,
+    },
+    45_000
+  );
+
+  const cleanB64 = (data.base64_png || "").replace(/\s+/g, "");
+  if (!cleanB64.startsWith("iVBORw0KGgo")) {
+    throw new Error("Captured screenshot failed PNG header verification.");
+  }
+
+  const padding = cleanB64.endsWith("==") ? 2 : cleanB64.endsWith("=") ? 1 : 0;
+  const sizeBytes = Math.floor((cleanB64.length * 3) / 4) - padding;
+  if (sizeBytes <= 0 || sizeBytes > MAX_SCREENSHOT_BYTES) {
+    throw new Error(
+      `Captured screenshot size (${sizeBytes} bytes) is outside allowed limit (max ${MAX_SCREENSHOT_BYTES} bytes).`
+    );
+  }
+
+  let finalSafeUrl = safeUrl;
+  if (data.url) {
+    try {
+      const finalParsed = new URL(data.url);
+      finalSafeUrl = `${finalParsed.origin}${finalParsed.pathname}`;
+    } catch {
+      finalSafeUrl = safeUrl;
+    }
+  }
+
+  return {
+    base64_png: cleanB64,
+    url: data.url || options.url,
+    safe_url: finalSafeUrl,
+    host_slug: hostSlug,
+    title: data.title || "",
+    size_bytes: sizeBytes,
+  };
 }
 
 export async function captureBrowserConsoleLogs(
