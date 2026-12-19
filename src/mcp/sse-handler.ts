@@ -81,7 +81,7 @@ export async function handleJsonRpcMessage(request: Request, env: Env): Promise<
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "gemini-cloud-sandbox", version: "2.4.0" },
+        serverInfo: { name: "gemini-cloud-sandbox", version: "2.5.1" },
       },
     };
   } else if (body.method === "tools/list") {

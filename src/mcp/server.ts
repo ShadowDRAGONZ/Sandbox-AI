@@ -33,6 +33,8 @@ import {
   cfPagesUploadFiles,
   cfWorkerUploadCode,
 } from "../sandbox/cloudflare-client";
+import { runYtDlpMedia } from "../sandbox/media-downloader";
+import { runFfmpegMedia } from "../sandbox/ffmpeg-tool";
 import { redactSecrets } from "../utils/security";
 
 const ExecuteCodeSchema = z.object({
@@ -269,6 +271,36 @@ const CfWorkerUploadCodeSchema = z.object({
     )
     .optional(),
   enable_subdomain: z.boolean().default(true),
+});
+
+const YtDlpMediaToolSchema = z.object({
+  action: z.enum(["info", "subtitles", "download"]).describe("Operation: 'info' (metadata), 'subtitles' (clean transcript), or 'download' (save file in sandbox)"),
+  url: z.string().url().describe("Public HTTP/HTTPS media URL (e.g., TikTok, YouTube, SoundCloud, Vimeo)"),
+  media_type: z.enum(["video", "audio"]).default("video").describe("Format preference for 'download' action"),
+  lang: z.string().default("vi").describe("Preferred subtitle language code for 'subtitles' action (falls back to 'en')"),
+  max_filesize_mb: z.number().int().min(1).max(100).default(50).describe("Max file size cap in MB for 'download' (1-100 MB)"),
+  impersonate: z.boolean().default(true).describe("Enable curl_cffi Chrome TLS impersonation (recommended for TikTok)"),
+  output_dir: z.string().optional().describe("Optional sandbox directory inside /tmp/ or /home/user/ (defaults to /tmp/media)"),
+  upload_to_github: z
+    .boolean()
+    .default(false)
+    .describe("PUBLIC REPO WARNING: When true on 'download' (<=25 MB), uploads file to a dedicated orphan branch ('media') on the PUBLIC GitHub repo and returns raw_url."),
+  branch: z.string().default("media").describe("Dedicated GitHub branch when upload_to_github=true (default: 'media')"),
+  repo: z.string().optional().describe("Optional GitHub repo 'owner/repo' (defaults to GITHUB_REPO)"),
+});
+
+const FfmpegMediaToolSchema = z.object({
+  action: z.enum(["probe", "convert", "extract_audio", "trim", "merge_av"]),
+  input_path: z.string().min(1),
+  audio_path: z.string().optional(),
+  output_path: z.string().optional(),
+  output_format: z.enum(["mp4", "mp3", "m4a", "wav", "webm", "gif"]).optional(),
+  start_time: z.string().optional(),
+  duration: z.string().optional(),
+  end_time: z.string().optional(),
+  upload_to_github: z.boolean().default(false),
+  branch: z.string().default("media"),
+  repo: z.string().optional(),
 });
 
 export function listMcpTools() {
@@ -774,6 +806,69 @@ export function listMcpTools() {
         required: ["resource_type", "name_or_id", "confirm"],
       },
     },
+    {
+      name: "ytdlp_media_tool",
+      description:
+        "Inspect media metadata, extract clean subtitles/transcripts, or download public video/audio inside E2B using yt-dlp with Chrome TLS impersonation (supports TikTok, YouTube, SoundCloud, etc.; no DRM bypass; DNS-resolved SSRF protection). [SECURITY WARNING - PUBLIC REPO]: Default upload_to_github=false keeps files strictly inside E2B (/tmp/media). Setting upload_to_github=true pushes the file (<=25 MB) to a PUBLIC GitHub repository branch ('media') and makes it publicly accessible via raw_url.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["info", "subtitles", "download"],
+            description: "'info' for metadata/formats, 'subtitles' for clean transcript text, 'download' to save media to E2B",
+          },
+          url: { type: "string", description: "Public HTTP/HTTPS media URL" },
+          media_type: { type: "string", enum: ["video", "audio"], default: "video" },
+          lang: { type: "string", default: "vi", description: "Preferred subtitle language (falls back to 'en')" },
+          max_filesize_mb: { type: "number", default: 50, description: "Max download size cap in MB (1-100)" },
+          impersonate: { type: "boolean", default: true, description: "Use Chrome TLS impersonation via curl_cffi (recommended for TikTok)" },
+          output_dir: { type: "string", description: "Optional sandbox output directory (/tmp/ or /home/user/)" },
+          upload_to_github: {
+            type: "boolean",
+            default: false,
+            description: "PUBLIC REPO WARNING: Uploads downloaded media (<=25 MB) to PUBLIC GitHub repo branch ('media') and returns raw_url.",
+          },
+          branch: { type: "string", default: "media", description: "Dedicated GitHub branch when upload_to_github=true" },
+          repo: { type: "string", description: "Optional GitHub repo 'owner/repo' (defaults to GITHUB_REPO)" },
+        },
+        required: ["action", "url"],
+      },
+    },
+    {
+      name: "ffmpeg_media_tool",
+      description:
+        "Standalone FFmpeg media processor in E2B (lazy-installs static imageio-ffmpeg ONLY when called; keeps ytdlp_media_tool lightweight). Supports probe, convert (mp4/mp3/m4a/wav/webm/gif), extract_audio, trim, and merge_av on files inside /tmp/ or /home/user/ with strict allowlisted arguments (no raw shell flags). [SECURITY WARNING - PUBLIC REPO]: Default upload_to_github=false keeps files inside E2B; setting upload_to_github=true pushes output (<=25 MB) to a PUBLIC GitHub branch ('media').",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["probe", "convert", "extract_audio", "trim", "merge_av"],
+            description: "Operation to run on local sandbox media files",
+          },
+          input_path: { type: "string", description: "Absolute input media file path inside /tmp/ or /home/user/" },
+          audio_path: { type: "string", description: "Separate audio file path (required for 'merge_av')" },
+          output_path: { type: "string", description: "Optional explicit output path inside /tmp/ or /home/user/" },
+          output_format: {
+            type: "string",
+            enum: ["mp4", "mp3", "m4a", "wav", "webm", "gif"],
+            description: "Target output format",
+          },
+          start_time: { type: "string", description: "Start timestamp for 'trim' (seconds or HH:MM:SS, default '0')" },
+          duration: { type: "string", description: "Clip duration for 'trim' (seconds or HH:MM:SS)" },
+          end_time: { type: "string", description: "End timestamp for 'trim' (alternative to duration)" },
+          upload_to_github: {
+            type: "boolean",
+            default: false,
+            description: "PUBLIC REPO WARNING: Uploads processed file (<=25 MB) to PUBLIC GitHub branch ('media') and returns raw_url.",
+          },
+          branch: { type: "string", default: "media", description: "Dedicated GitHub branch when upload_to_github=true" },
+          repo: { type: "string", description: "Optional GitHub repo 'owner/repo' (defaults to GITHUB_REPO)" },
+        },
+        required: ["action", "input_path"],
+      },
+    },
   ];
 }
 
@@ -1134,6 +1229,18 @@ export async function executeMcpTool(
       case "cf_worker_deploy": {
         const params = CfWorkerDeploySchema.parse(rawArgs);
         const res = await cfWorkerDeploy(sandbox, env, params);
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "ytdlp_media_tool": {
+        const params = YtDlpMediaToolSchema.parse(rawArgs);
+        const res = await runYtDlpMedia(sandbox, env, params);
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "ffmpeg_media_tool": {
+        const params = FfmpegMediaToolSchema.parse(rawArgs);
+        const res = await runFfmpegMedia(sandbox, env, params);
         return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
