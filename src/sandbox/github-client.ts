@@ -195,7 +195,7 @@ async function githubApiRequest<T>(
     Authorization: `Bearer ${token}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "gemini-cloud-sandbox-mcp/2.6.0",
+    "User-Agent": "gemini-cloud-sandbox-mcp/2.6.1",
   };
   if (body) {
     headers["Content-Type"] = "application/json";

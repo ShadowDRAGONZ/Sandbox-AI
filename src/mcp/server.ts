@@ -35,7 +35,7 @@ import {
 } from "../sandbox/cloudflare-client";
 import { runYtDlpMedia } from "../sandbox/media-downloader";
 import { runFfmpegMedia } from "../sandbox/ffmpeg-tool";
-import { gameOpenSession, gameStep, gameCloseSession } from "../sandbox/game-player";
+import { gameOpenSession, gameStep, gameCloseSession, parseGameSessionId } from "../sandbox/game-player";
 import { redactSecrets } from "../utils/security";
 
 const ExecuteCodeSchema = z.object({
@@ -1070,6 +1070,27 @@ export async function executeMcpTool(
       const params = CfDeleteResourceSchema.parse(rawArgs);
       const res = await cfDeleteResource(env, params);
       return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    // Direct sandbox-pinned game session routing (prevents stateless Cloudflare Worker isolates from connecting to a different E2B VM)
+    if (toolName === "game_step") {
+      const params = GameStepSchema.parse(rawArgs);
+      const { sandboxId } = parseGameSessionId(params.session_id);
+      const targetSandbox = sandboxId
+        ? await E2BSandboxManager.connectById(env.E2B_API_KEY, sandboxId)
+        : await E2BSandboxManager.getOrCreate(env.E2B_API_KEY);
+      const res = await gameStep(targetSandbox, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res) }] }, env);
+    }
+
+    if (toolName === "game_close_session") {
+      const params = GameCloseSessionSchema.parse(rawArgs);
+      const { sandboxId } = parseGameSessionId(params.session_id);
+      const targetSandbox = sandboxId
+        ? await E2BSandboxManager.connectById(env.E2B_API_KEY, sandboxId)
+        : await E2BSandboxManager.getOrCreate(env.E2B_API_KEY);
+      const res = await gameCloseSession(targetSandbox, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res) }] }, env);
     }
 
     // E2B-backed tools

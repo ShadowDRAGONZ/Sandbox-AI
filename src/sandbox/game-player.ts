@@ -11,7 +11,31 @@ const MAX_TOTAL_STEP_MS = 3000;
 const MAX_POST_WAIT_MS = 1000;
 const MIN_SESSION_SEC = 15;
 const MAX_SESSION_SEC = 300;
-const SESSION_ID_RE = /^[a-f0-9]{16}$/;
+const LOCAL_SESSION_ID_RE = /^[a-f0-9]{16}$/;
+const COMPOSITE_SESSION_ID_RE = /^([a-zA-Z0-9_-]{6,64}):([a-f0-9]{16})$/;
+
+export function parseGameSessionId(sessionId: string): {
+  sandboxId?: string;
+  localSessionId: string;
+  fullSessionId: string;
+} {
+  const cleaned = sessionId.trim();
+  const compositeMatch = COMPOSITE_SESSION_ID_RE.exec(cleaned);
+  if (compositeMatch) {
+    return {
+      sandboxId: compositeMatch[1],
+      localSessionId: compositeMatch[2],
+      fullSessionId: cleaned,
+    };
+  }
+  if (LOCAL_SESSION_ID_RE.test(cleaned)) {
+    return {
+      localSessionId: cleaned,
+      fullSessionId: cleaned,
+    };
+  }
+  throw new Error(`Invalid session_id format: "${sessionId}"`);
+}
 const SAFE_KEY_RE = /^[A-Za-z0-9_+\- ]{1,24}$/;
 
 const BLOCKED_HOSTS = new Set([
@@ -454,13 +478,7 @@ export function validateGameUrl(rawUrl: string): URL {
   return parsed;
 }
 
-function validateSessionId(sessionId: string): string {
-  const cleaned = sessionId.trim();
-  if (!SESSION_ID_RE.test(cleaned)) {
-    throw new Error(`Invalid session_id format: "${sessionId}"`);
-  }
-  return cleaned;
-}
+
 
 function validateStepActions(actions: GameAction[]): void {
   if (actions.length > MAX_ACTIONS_PER_STEP) {
@@ -519,7 +537,7 @@ async function ensureGameDaemon(sandbox: Sandbox): Promise<void> {
   await sandbox.commands.run(setupCmd, { timeoutMs: 180_000 });
   await sandbox.files.write(GAME_DAEMON_SCRIPT, GAME_DAEMON_PY);
   await sandbox.commands.run(
-    `nohup python3 ${GAME_DAEMON_SCRIPT} >${GAME_DAEMON_LOG} 2>&1 &`,
+    `setsid -f python3 ${GAME_DAEMON_SCRIPT} </dev/null >${GAME_DAEMON_LOG} 2>&1 || nohup python3 ${GAME_DAEMON_SCRIPT} </dev/null >${GAME_DAEMON_LOG} 2>&1 &`,
     { background: true }
   );
 
@@ -576,7 +594,7 @@ export async function gameOpenSession(
     Math.max(Math.floor(options.max_duration_sec ?? 180), MIN_SESSION_SEC),
     MAX_SESSION_SEC
   );
-  return await callGameDaemon<Record<string, unknown>>(
+  const res = await callGameDaemon<Record<string, unknown>>(
     sandbox,
     "/open",
     {
@@ -586,6 +604,11 @@ export async function gameOpenSession(
     },
     35_000
   );
+  const localId = String(res.session_id || "");
+  return {
+    ...res,
+    session_id: sandbox.sandboxId ? `${sandbox.sandboxId}:${localId}` : localId,
+  };
 }
 
 export async function gameStep(
@@ -597,32 +620,36 @@ export async function gameStep(
     include_screenshot?: boolean;
   }
 ): Promise<Record<string, unknown>> {
-  const sessionId = validateSessionId(options.session_id);
+  const { localSessionId, fullSessionId } = parseGameSessionId(options.session_id);
   validateStepActions(options.actions);
   const postWaitMs = Math.min(Math.max(Math.floor(options.post_wait_ms ?? 50), 0), MAX_POST_WAIT_MS);
 
-  return await callGameDaemon<Record<string, unknown>>(
+  const res = await callGameDaemon<Record<string, unknown>>(
     sandbox,
     "/step",
     {
-      session_id: sessionId,
+      session_id: localSessionId,
       actions: options.actions,
       post_wait_ms: postWaitMs,
       include_screenshot: Boolean(options.include_screenshot),
     },
     20_000
   );
+  return {
+    ...res,
+    session_id: fullSessionId,
+  };
 }
 
 export async function gameCloseSession(
   sandbox: Sandbox,
   options: { session_id: string }
 ): Promise<Record<string, unknown>> {
-  const sessionId = validateSessionId(options.session_id);
+  const { localSessionId } = parseGameSessionId(options.session_id);
   return await callGameDaemon<Record<string, unknown>>(
     sandbox,
     "/close",
-    { session_id: sessionId },
+    { session_id: localSessionId },
     15_000
   );
 }

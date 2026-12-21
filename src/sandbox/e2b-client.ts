@@ -56,6 +56,36 @@ export class E2BSandboxManager {
     return this.activeSandbox;
   }
 
+  static async connectById(apiKey: string, sandboxId: string): Promise<Sandbox> {
+    if (!apiKey) {
+      throw new Error(
+        "Missing E2B_API_KEY in Cloudflare Worker runtime. Please add E2B_API_KEY as an Encrypted Secret in Cloudflare Dashboard -> Settings -> Variables and Secrets."
+      );
+    }
+
+    const cleanId = sandboxId.trim();
+    if (!/^[a-zA-Z0-9_-]{6,64}$/.test(cleanId)) {
+      throw new Error(`Invalid E2B sandboxId in session_id: "${sandboxId}"`);
+    }
+
+    if (this.activeSandbox && this.activeSandbox.sandboxId === cleanId) {
+      try {
+        const alive = await this.activeSandbox.isRunning();
+        if (alive) {
+          await this.activeSandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+          return this.activeSandbox;
+        }
+      } catch {
+        this.activeSandbox = null;
+      }
+    }
+
+    const connected = await Sandbox.connect(cleanId, { apiKey });
+    await connected.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+    this.activeSandbox = connected;
+    return connected;
+  }
+
   static async reset(apiKey: string): Promise<void> {
     if (!apiKey) {
       throw new Error(
