@@ -35,6 +35,7 @@ import {
 } from "../sandbox/cloudflare-client";
 import { runYtDlpMedia } from "../sandbox/media-downloader";
 import { runFfmpegMedia } from "../sandbox/ffmpeg-tool";
+import { gameOpenSession, gameStep, gameCloseSession } from "../sandbox/game-player";
 import { redactSecrets } from "../utils/security";
 
 const ExecuteCodeSchema = z.object({
@@ -301,6 +302,54 @@ const FfmpegMediaToolSchema = z.object({
   upload_to_github: z.boolean().default(false),
   branch: z.string().default("media"),
   repo: z.string().optional(),
+});
+
+const GameOpenSessionSchema = z.object({
+  url: z.string().url(),
+  viewport: z
+    .object({
+      width: z.number().int().min(320).max(1920).default(1280),
+      height: z.number().int().min(240).max(1080).default(720),
+    })
+    .optional(),
+  max_duration_sec: z.number().int().min(15).max(300).default(180),
+});
+
+const GameActionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("hold"),
+    keys: z.array(z.string().min(1).max(24)).min(1).max(6),
+    hold_ms: z.number().int().min(10).max(3000),
+  }),
+  z.object({
+    type: z.literal("press"),
+    key: z.string().min(1).max(24),
+    hold_ms: z.number().int().min(10).max(500).default(60),
+  }),
+  z.object({
+    type: z.literal("click"),
+    selector: z.string().min(1).max(300),
+  }),
+  z.object({
+    type: z.literal("fill"),
+    selector: z.string().min(1).max(300),
+    text: z.string().max(200),
+  }),
+  z.object({
+    type: z.literal("wait"),
+    ms: z.number().int().min(1).max(3000),
+  }),
+]);
+
+const GameStepSchema = z.object({
+  session_id: z.string().min(1),
+  actions: z.array(GameActionSchema).max(20),
+  post_wait_ms: z.number().int().min(0).max(1000).default(50),
+  include_screenshot: z.boolean().default(false),
+});
+
+const GameCloseSessionSchema = z.object({
+  session_id: z.string().min(1),
 });
 
 export function listMcpTools() {
@@ -869,6 +918,79 @@ export function listMcpTools() {
         required: ["action", "input_path"],
       },
     },
+    {
+      name: "game_open_session",
+      description:
+        "Open a persistent Playwright Chromium browser session for real-time web games (keeps WebSocket/wss alive, auto-closes after max_duration_sec or 120s idle, public https:// URLs only with DNS-resolved SSRF protection). Reads fixed window.__CRIMSON_AI_STATE__() telemetry if present.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Public https:// game URL (private/localhost/metadata IPs blocked)" },
+          viewport: {
+            type: "object",
+            properties: {
+              width: { type: "number", default: 1280 },
+              height: { type: "number", default: 720 },
+            },
+            description: "Optional viewport dimensions (default 1280x720)",
+          },
+          max_duration_sec: {
+            type: "number",
+            default: 180,
+            description: "Auto-close timeout in seconds (15-300, default 180)",
+          },
+        },
+        required: ["url"],
+      },
+    },
+    {
+      name: "game_step",
+      description:
+        "Execute a fast sequence of real keyboard/UI actions (max 20 actions, max 3000ms total) on an active Playwright game session and immediately return compact window.__CRIMSON_AI_STATE__() telemetry (<1KB without screenshot). Automatically releases all held keys in finally on error. Optional include_screenshot returns inline 640x360 JPEG base64 without uploading to GitHub.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          session_id: { type: "string", description: "Active session_id from game_open_session" },
+          actions: {
+            type: "array",
+            maxItems: 20,
+            description: "Ordered list of actions (hold, press, click, fill, wait; total duration <= 3000ms)",
+            items: {
+              type: "object",
+              properties: {
+                type: { type: "string", enum: ["hold", "press", "click", "fill", "wait"] },
+                keys: { type: "array", items: { type: "string" }, description: "Keys to hold simultaneously (for 'hold')" },
+                key: { type: "string", description: "Single key (for 'press')" },
+                hold_ms: { type: "number", description: "Hold duration in ms" },
+                selector: { type: "string", description: "CSS selector (for 'click' or 'fill')" },
+                text: { type: "string", description: "Text to fill (for 'fill')" },
+                ms: { type: "number", description: "Wait duration in ms (for 'wait')" },
+              },
+              required: ["type"],
+            },
+          },
+          post_wait_ms: { type: "number", default: 50, description: "Short wait after actions (0-1000ms)" },
+          include_screenshot: {
+            type: "boolean",
+            default: false,
+            description: "Return inline 640x360 JPEG (quality 55) base64 directly in response (never uploads to GitHub)",
+          },
+        },
+        required: ["session_id", "actions"],
+      },
+    },
+    {
+      name: "game_close_session",
+      description:
+        "Release all held keys, close the Playwright page/context, and free memory for an active game session.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          session_id: { type: "string", description: "Session ID to close" },
+        },
+        required: ["session_id"],
+      },
+    },
   ];
 }
 
@@ -1242,6 +1364,24 @@ export async function executeMcpTool(
         const params = FfmpegMediaToolSchema.parse(rawArgs);
         const res = await runFfmpegMedia(sandbox, env, params);
         return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "game_open_session": {
+        const params = GameOpenSessionSchema.parse(rawArgs);
+        const res = await gameOpenSession(sandbox, params);
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res) }] }, env);
+      }
+
+      case "game_step": {
+        const params = GameStepSchema.parse(rawArgs);
+        const res = await gameStep(sandbox, params);
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res) }] }, env);
+      }
+
+      case "game_close_session": {
+        const params = GameCloseSessionSchema.parse(rawArgs);
+        const res = await gameCloseSession(sandbox, params);
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res) }] }, env);
       }
 
       default:

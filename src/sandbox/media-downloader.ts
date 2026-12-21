@@ -97,6 +97,7 @@ def build_base_opts(payload: dict) -> dict:
     opts = {
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,
         "noplaylist": True,
         "socket_timeout": 20,
         "retries": 2,
@@ -441,7 +442,7 @@ export async function runYtDlpMedia(
   let parsed: { ok?: boolean; data?: Record<string, unknown>; error?: string };
   try {
     // Take last JSON line in case a library printed anything unexpected
-    const lines = raw.split("\n").filter((l) => l.trim().startsWith("{"));
+    const lines = raw.split(/[\r\n]+/).filter((l) => l.trim().startsWith("{"));
     parsed = JSON.parse(lines[lines.length - 1] || raw);
   } catch {
     throw new Error(`Invalid JSON from yt-dlp runner: ${raw.slice(0, 300)}`);
