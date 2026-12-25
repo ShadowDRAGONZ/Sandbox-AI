@@ -2,6 +2,7 @@ import { Sandbox } from "@e2b/code-interpreter";
 import { Env } from "../mcp/types";
 
 const DEFAULT_REPOS_ROOT = "/home/user/repos";
+export const DEFAULT_PRIVATE_REPOS_ROOT = "/home/user/private-repos";
 const DEFAULT_GITHUB_REPO = "ShadowDRAGONZ/Download-file-tam";
 const MAX_DIFF_CHARS = 20_000;
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -67,6 +68,65 @@ export function normalizeRepo(repo?: string, defaultRepo?: string): ParsedRepo {
   };
 }
 
+/**
+ * Hard-locked Private GitHub lane adapter.
+ * Enforces strict credential & repository isolation:
+ *  - Requires dedicated GITHUB_PRIVATE_TOKEN & GITHUB_PRIVATE_REPO (never falls back to public repo).
+ *  - Blocks cross-repo access if a different 'repo' is passed.
+ *  - Blocks cross-lane filesystem access to '/home/user/repos/'.
+ */
+export function createPrivateGitHubContext(
+  env: Env,
+  requestedRepo?: string,
+  requestedDir?: string
+): { privateEnv: Env; lockedRepo: ParsedRepo; reposRoot: string } {
+  const privateToken = env.GITHUB_PRIVATE_TOKEN?.trim();
+  if (!privateToken) {
+    throw new Error(
+      "Missing GITHUB_PRIVATE_TOKEN secret in Cloudflare Worker runtime. Add a dedicated Fine-grained Personal Access Token (scoped ONLY to your private repository) as an Encrypted Secret in Cloudflare Dashboard -> Settings -> Variables and Secrets."
+    );
+  }
+
+  const rawPrivateRepo = env.GITHUB_PRIVATE_REPO?.trim();
+  if (!rawPrivateRepo) {
+    throw new Error(
+      "Missing GITHUB_PRIVATE_REPO in Cloudflare Worker Variables/Secrets (format: 'owner/private-repo'). Private GitHub tools are strictly isolated and never fall back to the public repository."
+    );
+  }
+
+  const lockedRepo = normalizeRepo(rawPrivateRepo);
+
+  if (requestedRepo && requestedRepo.trim()) {
+    const requested = normalizeRepo(requestedRepo);
+    if (requested.fullName.toLowerCase() !== lockedRepo.fullName.toLowerCase()) {
+      throw new Error(
+        `Access denied: private_github_* tools are strictly locked to "${lockedRepo.fullName}". Cross-repo access to "${requested.fullName}" is blocked.`
+      );
+    }
+  }
+
+  if (requestedDir && requestedDir.trim()) {
+    const cleanedDir = requestedDir.trim().replace(/\/+$/, "");
+    if (cleanedDir === DEFAULT_REPOS_ROOT || cleanedDir.startsWith(`${DEFAULT_REPOS_ROOT}/`)) {
+      throw new Error(
+        `Access denied: private_github_* tools cannot operate inside the public repos directory "${DEFAULT_REPOS_ROOT}/". Use "${DEFAULT_PRIVATE_REPOS_ROOT}/" or omit repo_dir/target_dir.`
+      );
+    }
+  }
+
+  const privateEnv: Env = {
+    ...env,
+    GITHUB_TOKEN: privateToken,
+    GITHUB_REPO: lockedRepo.fullName,
+  };
+
+  return {
+    privateEnv,
+    lockedRepo,
+    reposRoot: DEFAULT_PRIVATE_REPOS_ROOT,
+  };
+}
+
 function validateBranchName(branch: string): string {
   const trimmed = branch.trim();
   if (
@@ -93,7 +153,11 @@ function validateCommitSha(sha: string): string {
   return trimmed;
 }
 
-function resolveRepoDir(repoName?: string, targetDir?: string): string {
+function resolveRepoDir(
+  repoName?: string,
+  targetDir?: string,
+  reposRoot = DEFAULT_REPOS_ROOT
+): string {
   if (targetDir && targetDir.trim()) {
     const cleaned = targetDir.trim().replace(/\/+$/, "");
     if (!cleaned.startsWith("/") || cleaned.includes("..")) {
@@ -107,13 +171,21 @@ function resolveRepoDir(repoName?: string, targetDir?: string): string {
         `Invalid repo_dir "${targetDir}". Must be inside /home/user/, /tmp/, or /workspace/.`
       );
     }
+    if (
+      reposRoot === DEFAULT_REPOS_ROOT &&
+      (cleaned === DEFAULT_PRIVATE_REPOS_ROOT || cleaned.startsWith(`${DEFAULT_PRIVATE_REPOS_ROOT}/`))
+    ) {
+      throw new Error(
+        `Access denied: public github_* tools cannot access the private repos directory "${DEFAULT_PRIVATE_REPOS_ROOT}/". Use private_github_* tools instead.`
+      );
+    }
     return cleaned;
   }
 
   if (!repoName) {
     throw new Error("Provide either 'repo_dir' or 'repo' (or set GITHUB_REPO).");
   }
-  return `${DEFAULT_REPOS_ROOT}/${repoName}`;
+  return `${reposRoot}/${repoName}`;
 }
 
 async function resolveTargetRepo(
@@ -147,13 +219,14 @@ async function resolveTargetRepo(
 async function resolveExistingRepoDir(
   env: Env,
   repoDir?: string,
-  repo?: string
+  repo?: string,
+  reposRoot = DEFAULT_REPOS_ROOT
 ): Promise<string> {
   if (repoDir && repoDir.trim()) {
-    return resolveRepoDir(undefined, repoDir);
+    return resolveRepoDir(undefined, repoDir, reposRoot);
   }
   const parsed = await resolveTargetRepo(env, repo);
-  return resolveRepoDir(parsed.name);
+  return resolveRepoDir(parsed.name, undefined, reposRoot);
 }
 
 function buildAuthenticatedGitCmd(token: string, gitArgs: string): string {
@@ -195,7 +268,7 @@ async function githubApiRequest<T>(
     Authorization: `Bearer ${token}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "gemini-cloud-sandbox-mcp/2.6.1",
+    "User-Agent": "gemini-cloud-sandbox-mcp/2.7.0",
   };
   if (body) {
     headers["Content-Type"] = "application/json";
@@ -238,11 +311,12 @@ export async function githubCloneRepo(
     branch?: string;
     target_dir?: string;
     depth?: number;
+    repos_root?: string;
   }
 ): Promise<Record<string, unknown>> {
   const token = requireGitHubToken(env);
   const parsed = await resolveTargetRepo(env, options.repo);
-  const destDir = resolveRepoDir(parsed.name, options.target_dir);
+  const destDir = resolveRepoDir(parsed.name, options.target_dir, options.repos_root);
   const branch = options.branch ? validateBranchName(options.branch) : undefined;
 
   const authorName = env.GITHUB_AUTHOR_NAME?.trim() || "Gemini Cloud Sandbox";
@@ -337,10 +411,11 @@ export async function githubRepoStatus(
     repo_dir?: string;
     repo?: string;
     include_diff?: boolean;
+    repos_root?: string;
   }
 ): Promise<Record<string, unknown>> {
   const token = env.GITHUB_TOKEN?.trim() || "";
-  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo, options.repos_root);
 
   const statusRes = await runSanitizedCommand(
     sandbox,
@@ -391,10 +466,11 @@ export async function githubBranchManage(
     base_branch?: string;
     repo_dir?: string;
     repo?: string;
+    repos_root?: string;
   }
 ): Promise<Record<string, unknown>> {
   const token = env.GITHUB_TOKEN?.trim() || "";
-  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo, options.repos_root);
 
   if (options.action === "list") {
     const res = await runSanitizedCommand(
@@ -447,10 +523,11 @@ export async function githubPullLatest(
     repo_dir?: string;
     repo?: string;
     branch?: string;
+    repos_root?: string;
   }
 ): Promise<Record<string, unknown>> {
   const token = requireGitHubToken(env);
-  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo, options.repos_root);
   const branchArg = options.branch ? ` origin ${shellQuote(validateBranchName(options.branch))}` : "";
 
   const cmd = `cd ${shellQuote(dir)} && ${buildAuthenticatedGitCmd(token, `pull --no-rebase${branchArg}`)}`;
@@ -475,10 +552,11 @@ export async function githubCommitAndPush(
     branch?: string;
     repo_dir?: string;
     repo?: string;
+    repos_root?: string;
   }
 ): Promise<Record<string, unknown>> {
   const token = requireGitHubToken(env);
-  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo, options.repos_root);
   const commitMessage = options.message.trim();
   if (!commitMessage) {
     throw new Error("Commit message cannot be empty.");
@@ -567,10 +645,11 @@ export async function githubGitLog(
     branch?: string;
     repo_dir?: string;
     repo?: string;
+    repos_root?: string;
   }
 ): Promise<Record<string, unknown>> {
   const token = env.GITHUB_TOKEN?.trim() || "";
-  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo, options.repos_root);
   const limit = Math.min(Math.max(Math.floor(options.limit || 10), 1), 50);
   const branchArg = options.branch ? ` ${shellQuote(validateBranchName(options.branch))}` : "";
 
@@ -604,10 +683,11 @@ export async function githubRevertCommit(
     push?: boolean;
     repo_dir?: string;
     repo?: string;
+    repos_root?: string;
   }
 ): Promise<Record<string, unknown>> {
   const token = requireGitHubToken(env);
-  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo);
+  const dir = await resolveExistingRepoDir(env, options.repo_dir, options.repo, options.repos_root);
   const sha = validateCommitSha(options.commit_sha);
 
   const authorName = env.GITHUB_AUTHOR_NAME?.trim() || "Gemini Cloud Sandbox";

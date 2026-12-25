@@ -8,13 +8,21 @@ export interface Env {
    */
   AUTH_TOKEN: string;
   /**
-   * GitHub Fine-grained Personal Access Token (Encrypted Secret)
+   * GitHub Fine-grained Personal Access Token cho luồng Public/Temp (Encrypted Secret)
    */
   GITHUB_TOKEN?: string;
   /**
-   * Repo mặc định dạng "owner/repo" (Plaintext Variable hoặc Secret, không bắt buộc)
+   * Repo mặc định luồng Public/Temp dạng "owner/repo" (Plaintext Variable hoặc Secret, không bắt buộc)
    */
   GITHUB_REPO?: string;
+  /**
+   * GitHub Fine-grained Personal Access Token RIÊNG cho luồng Private Project (Encrypted Secret)
+   */
+  GITHUB_PRIVATE_TOKEN?: string;
+  /**
+   * Repo Private duy nhất được khóa cứng cho bộ tool private_github_* dạng "owner/repo"
+   */
+  GITHUB_PRIVATE_REPO?: string;
   /**
    * Tên & email dùng cho git commit (không bắt buộc)
    */

@@ -54,6 +54,8 @@ export default {
           AUTH_TOKEN: Boolean(env.AUTH_TOKEN),
           GITHUB_TOKEN: Boolean(env.GITHUB_TOKEN),
           GITHUB_REPO: Boolean(env.GITHUB_REPO),
+          GITHUB_PRIVATE_TOKEN: Boolean(env.GITHUB_PRIVATE_TOKEN),
+          GITHUB_PRIVATE_REPO: Boolean(env.GITHUB_PRIVATE_REPO),
           CLOUDFLARE_API_TOKEN: Boolean(env.CLOUDFLARE_API_TOKEN),
           CLOUDFLARE_ACCOUNT_ID: Boolean(env.CLOUDFLARE_ACCOUNT_ID),
         };

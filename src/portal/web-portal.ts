@@ -6,6 +6,8 @@ export function renderHumanWebPortal(origin: string, workerName: string, env: En
   const hasE2bSecret = Boolean(env.E2B_API_KEY);
   const hasAuthSecret = Boolean(env.AUTH_TOKEN);
   const hasGithubSecret = Boolean(env.GITHUB_TOKEN);
+  const hasPrivateGithubSecret = Boolean(env.GITHUB_PRIVATE_TOKEN);
+  const hasPrivateGithubRepo = Boolean(env.GITHUB_PRIVATE_REPO);
   const hasCfToken = Boolean(env.CLOUDFLARE_API_TOKEN);
   const hasCfAccount = Boolean(env.CLOUDFLARE_ACCOUNT_ID);
 
@@ -39,7 +41,7 @@ export function renderHumanWebPortal(origin: string, workerName: string, env: En
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
         <h2 class="text-base font-semibold">1. Kết nối Gemini Desktop App (3 Bước)</h2>
         <ol class="text-xs text-slate-300 space-y-2 list-decimal list-inside">
-          <li>Thêm <code class="text-indigo-300">E2B_API_KEY</code>, <code class="text-indigo-300">AUTH_TOKEN</code>, <code class="text-indigo-300">GITHUB_TOKEN</code>, <code class="text-indigo-300">CLOUDFLARE_API_TOKEN</code> và <code class="text-indigo-300">CLOUDFLARE_ACCOUNT_ID</code> trong mục <strong>Settings ➔ Variables and Secrets</strong>.</li>
+          <li>Thêm <code class="text-indigo-300">E2B_API_KEY</code>, <code class="text-indigo-300">AUTH_TOKEN</code>, <code class="text-indigo-300">GITHUB_TOKEN</code>, <code class="text-indigo-300">GITHUB_PRIVATE_TOKEN</code>, <code class="text-indigo-300">GITHUB_PRIVATE_REPO</code>, <code class="text-indigo-300">CLOUDFLARE_API_TOKEN</code> và <code class="text-indigo-300">CLOUDFLARE_ACCOUNT_ID</code> trong mục <strong>Settings ➔ Variables and Secrets</strong>.</li>
           <li>Sao chép mẫu đường dẫn MCP SSE bên dưới và thay bằng khóa <code class="text-indigo-300">AUTH_TOKEN</code> của bạn.</li>
           <li>Dán vào phần cấu hình MCP Server trong Gemini Desktop App.</li>
         </ol>
@@ -64,8 +66,16 @@ export function renderHumanWebPortal(origin: string, workerName: string, env: En
             <span class="${hasAuthSecret ? 'text-emerald-400' : 'text-amber-400'}">${hasAuthSecret ? 'Configured (Encrypted)' : 'Missing'}</span>
           </div>
           <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
-            <span>env.GITHUB_TOKEN</span>
+            <span>env.GITHUB_TOKEN (Public)</span>
             <span class="${hasGithubSecret ? 'text-emerald-400' : 'text-slate-400'}">${hasGithubSecret ? 'Configured (Encrypted)' : 'Optional (Not Set)'}</span>
+          </div>
+          <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
+            <span>env.GITHUB_PRIVATE_TOKEN</span>
+            <span class="${hasPrivateGithubSecret ? 'text-emerald-400' : 'text-slate-400'}">${hasPrivateGithubSecret ? 'Configured (Encrypted)' : 'Optional (Not Set)'}</span>
+          </div>
+          <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
+            <span>env.GITHUB_PRIVATE_REPO</span>
+            <span class="${hasPrivateGithubRepo ? 'text-emerald-400' : 'text-slate-400'}">${hasPrivateGithubRepo ? 'Configured (Locked)' : 'Optional (Not Set)'}</span>
           </div>
           <div class="flex justify-between p-2.5 bg-slate-950 border border-slate-800 rounded">
             <span>env.CLOUDFLARE_API_TOKEN</span>

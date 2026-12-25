@@ -71,6 +71,7 @@ export function redactSecrets(input: string, env: Env): string {
     env.E2B_API_KEY,
     env.AUTH_TOKEN,
     env.GITHUB_TOKEN,
+    env.GITHUB_PRIVATE_TOKEN,
     env.CLOUDFLARE_API_TOKEN,
   ]
     .map((s) => s?.trim())

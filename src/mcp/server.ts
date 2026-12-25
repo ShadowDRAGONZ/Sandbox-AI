@@ -22,6 +22,7 @@ import {
   githubReadFile,
   githubUploadFiles,
   githubUploadScreenshot,
+  createPrivateGitHubContext,
 } from "../sandbox/github-client";
 import {
   cfPagesManage,
@@ -991,6 +992,182 @@ export function listMcpTools() {
         required: ["session_id"],
       },
     },
+    {
+      name: "private_github_clone_repo",
+      description:
+        "[PRIVATE REPO ONLY] Clone the locked private GitHub repository (GITHUB_PRIVATE_REPO) into /home/user/private-repos/ using the encrypted GITHUB_PRIVATE_TOKEN without storing credentials in .git/config. Completely isolated from the public temp repo.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+          branch: { type: "string", description: "Optional branch to clone/checkout" },
+          target_dir: { type: "string", description: "Optional destination path in sandbox (defaults to /home/user/private-repos/<repo>; /home/user/repos/ is blocked)" },
+          depth: { type: "number", description: "Optional shallow clone depth" },
+        },
+      },
+    },
+    {
+      name: "private_github_repo_status",
+      description:
+        "[PRIVATE REPO ONLY] Inspect git status, modified/untracked files, and optional diff for the cloned private repository before committing.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_dir: { type: "string", description: "Local path of cloned private repo in sandbox (defaults to /home/user/private-repos/<repo>)" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+          include_diff: { type: "boolean", default: false, description: "Include full diff output" },
+        },
+      },
+    },
+    {
+      name: "private_github_branch_manage",
+      description:
+        "[PRIVATE REPO ONLY] List branches, create and switch to a new feature branch, or checkout an existing branch on the private repository (branch deletion is disabled).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "create", "checkout"] },
+          branch: { type: "string", description: "Branch name for create or checkout" },
+          base_branch: { type: "string", description: "Optional base branch when creating" },
+          repo_dir: { type: "string", description: "Local path of cloned private repo in sandbox" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+        },
+        required: ["action"],
+      },
+    },
+    {
+      name: "private_github_pull_latest",
+      description:
+        "[PRIVATE REPO ONLY] Pull the latest commits from origin into the cloned private repository inside the sandbox.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_dir: { type: "string", description: "Local path of cloned private repo in sandbox" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+          branch: { type: "string", description: "Optional remote branch to pull" },
+        },
+      },
+    },
+    {
+      name: "private_github_commit_and_push",
+      description:
+        "[PRIVATE REPO ONLY] Stage changes, create a commit, and safely push to the locked private repository (force-push is strictly disabled).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          message: { type: "string", description: "Commit message" },
+          files: {
+            type: "array",
+            items: { type: "string" },
+            description: "Specific relative paths to stage (defaults to all changes)",
+          },
+          branch: { type: "string", description: "Branch to push (defaults to current branch)" },
+          repo_dir: { type: "string", description: "Local path of cloned private repo in sandbox" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+        },
+        required: ["message"],
+      },
+    },
+    {
+      name: "private_github_git_log",
+      description:
+        "[PRIVATE REPO ONLY] View recent commit history (short SHA, author, relative date, message) of the cloned private repository.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          limit: { type: "number", default: 10, description: "Number of commits (1-50)" },
+          branch: { type: "string", description: "Optional branch name" },
+          repo_dir: { type: "string", description: "Local path of cloned private repo in sandbox" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+        },
+      },
+    },
+    {
+      name: "private_github_revert_commit",
+      description:
+        "[PRIVATE REPO ONLY] Safely revert a specific commit on the private repository by creating a new inverse commit without rewriting history.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          commit_sha: { type: "string", description: "Short or full commit SHA to revert" },
+          push: { type: "boolean", default: false, description: "Push the revert commit immediately" },
+          repo_dir: { type: "string", description: "Local path of cloned private repo in sandbox" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+        },
+        required: ["commit_sha"],
+      },
+    },
+    {
+      name: "private_github_create_pull_request",
+      description:
+        "[PRIVATE REPO ONLY] Open a new Pull Request on the locked private GitHub repository via REST API without booting E2B.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "Pull request title" },
+          body: { type: "string", description: "Markdown description of changes" },
+          head: { type: "string", description: "Source branch name" },
+          base: { type: "string", default: "main", description: "Target branch (default: main)" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+          draft: { type: "boolean", default: false, description: "Open as draft PR" },
+        },
+        required: ["title", "head"],
+      },
+    },
+    {
+      name: "private_github_list_pull_requests",
+      description:
+        "[PRIVATE REPO ONLY] List pull requests on the locked private GitHub repository via REST API without booting E2B.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+          state: { type: "string", enum: ["open", "closed", "all"], default: "open" },
+          limit: { type: "number", default: 10, description: "Max PRs to return (1-30)" },
+        },
+      },
+    },
+    {
+      name: "private_github_read_file",
+      description:
+        "[PRIVATE REPO ONLY] Read a single file directly from the locked private GitHub repository via REST API without cloning or booting E2B.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative file path in private repo (e.g., 'README.md')" },
+          branch: { type: "string", description: "Optional branch or commit ref" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+        },
+        required: ["path"],
+      },
+    },
+    {
+      name: "private_github_upload_files",
+      description:
+        "[PRIVATE REPO ONLY] Upload one or multiple files (UTF-8 text or Base64 binary) directly to the locked private GitHub repository in a single atomic commit via REST API without cloning or booting E2B.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          files: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                path: { type: "string", description: "Relative file path in private repo (e.g., 'src/app.ts')" },
+                content: { type: "string", description: "File content (UTF-8 string or Base64)" },
+                encoding: { type: "string", enum: ["utf-8", "base64"], default: "utf-8" },
+              },
+              required: ["path", "content"],
+            },
+            description: "List of files to upload (1-50 files)",
+          },
+          message: { type: "string", description: "Commit message" },
+          branch: { type: "string", default: "main", description: "Target branch (creates from main if missing)" },
+          repo: { type: "string", description: "Optional repository 'owner/repo' (must match locked GITHUB_PRIVATE_REPO)" },
+        },
+        required: ["files", "message"],
+      },
+    },
   ];
 }
 
@@ -1051,6 +1228,35 @@ export async function executeMcpTool(
     if (toolName === "github_read_file") {
       const params = GitHubReadFileSchema.parse(rawArgs);
       const res = await githubReadFile(env, params);
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    // Isolated Private GitHub REST tools (locked strictly to GITHUB_PRIVATE_REPO + GITHUB_PRIVATE_TOKEN)
+    if (toolName === "private_github_create_pull_request") {
+      const params = GitHubCreatePullRequestSchema.parse(rawArgs);
+      const { privateEnv, lockedRepo } = createPrivateGitHubContext(env, params.repo);
+      const res = await githubCreatePullRequest(privateEnv, { ...params, repo: lockedRepo.fullName });
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "private_github_list_pull_requests") {
+      const params = GitHubListPullRequestsSchema.parse(rawArgs);
+      const { privateEnv, lockedRepo } = createPrivateGitHubContext(env, params.repo);
+      const res = await githubListPullRequests(privateEnv, { ...params, repo: lockedRepo.fullName });
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "private_github_upload_files") {
+      const params = GitHubUploadFilesSchema.parse(rawArgs);
+      const { privateEnv, lockedRepo } = createPrivateGitHubContext(env, params.repo);
+      const res = await githubUploadFiles(privateEnv, { ...params, repo: lockedRepo.fullName });
+      return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+    }
+
+    if (toolName === "private_github_read_file") {
+      const params = GitHubReadFileSchema.parse(rawArgs);
+      const { privateEnv, lockedRepo } = createPrivateGitHubContext(env, params.repo);
+      const res = await githubReadFile(privateEnv, { ...params, repo: lockedRepo.fullName });
       return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
     }
 
@@ -1360,6 +1566,83 @@ export async function executeMcpTool(
       case "github_revert_commit": {
         const params = GitHubRevertCommitSchema.parse(rawArgs);
         const res = await githubRevertCommit(sandbox, env, params);
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "private_github_clone_repo": {
+        const params = GitHubCloneRepoSchema.parse(rawArgs);
+        const { privateEnv, lockedRepo, reposRoot } = createPrivateGitHubContext(env, params.repo, params.target_dir);
+        const res = await githubCloneRepo(sandbox, privateEnv, {
+          ...params,
+          repo: lockedRepo.fullName,
+          repos_root: reposRoot,
+        });
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "private_github_repo_status": {
+        const params = GitHubRepoStatusSchema.parse(rawArgs);
+        const { privateEnv, lockedRepo, reposRoot } = createPrivateGitHubContext(env, params.repo, params.repo_dir);
+        const res = await githubRepoStatus(sandbox, privateEnv, {
+          ...params,
+          repo: lockedRepo.fullName,
+          repos_root: reposRoot,
+        });
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "private_github_branch_manage": {
+        const params = GitHubBranchManageSchema.parse(rawArgs);
+        const { privateEnv, lockedRepo, reposRoot } = createPrivateGitHubContext(env, params.repo, params.repo_dir);
+        const res = await githubBranchManage(sandbox, privateEnv, {
+          ...params,
+          repo: lockedRepo.fullName,
+          repos_root: reposRoot,
+        });
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "private_github_pull_latest": {
+        const params = GitHubPullLatestSchema.parse(rawArgs);
+        const { privateEnv, lockedRepo, reposRoot } = createPrivateGitHubContext(env, params.repo, params.repo_dir);
+        const res = await githubPullLatest(sandbox, privateEnv, {
+          ...params,
+          repo: lockedRepo.fullName,
+          repos_root: reposRoot,
+        });
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "private_github_commit_and_push": {
+        const params = GitHubCommitAndPushSchema.parse(rawArgs);
+        const { privateEnv, lockedRepo, reposRoot } = createPrivateGitHubContext(env, params.repo, params.repo_dir);
+        const res = await githubCommitAndPush(sandbox, privateEnv, {
+          ...params,
+          repo: lockedRepo.fullName,
+          repos_root: reposRoot,
+        });
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "private_github_git_log": {
+        const params = GitHubGitLogSchema.parse(rawArgs);
+        const { privateEnv, lockedRepo, reposRoot } = createPrivateGitHubContext(env, params.repo, params.repo_dir);
+        const res = await githubGitLog(sandbox, privateEnv, {
+          ...params,
+          repo: lockedRepo.fullName,
+          repos_root: reposRoot,
+        });
+        return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
+      }
+
+      case "private_github_revert_commit": {
+        const params = GitHubRevertCommitSchema.parse(rawArgs);
+        const { privateEnv, lockedRepo, reposRoot } = createPrivateGitHubContext(env, params.repo, params.repo_dir);
+        const res = await githubRevertCommit(sandbox, privateEnv, {
+          ...params,
+          repo: lockedRepo.fullName,
+          repos_root: reposRoot,
+        });
         return scrubToolResult({ content: [{ type: "text", text: JSON.stringify(res, null, 2) }] }, env);
       }
 
